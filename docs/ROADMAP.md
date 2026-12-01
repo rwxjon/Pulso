@@ -5,9 +5,8 @@ track implementation separately from real-account validation; they are not dates
 
 ## Next up
 
-1. Verify Spotify playback with a real Premium account. Pair Soloist in the
-   Spotify app, then start a track in Pulso. Restart Pulso and play another
-   track using the saved session. Check pause, seek, skip, and volume.
+1. Restart Pulso and play another Spotify track using the saved Soloist session.
+   Check pause, seek, skip, and volume with actual playback.
 2. Verify continuous playback with a real album and a long playlist. Start the
    collection, add a song to the queue, then check that the collection resumes.
 3. Check retry and error messages with Spotify unreachable and with the default
@@ -33,7 +32,7 @@ track implementation separately from real-account validation; they are not dates
 - [x] Preserve shell utilities for scripting.
 - [x] Verify catalog sign-in and real track search with the maintainer's account.
 - [ ] Verify liked songs, playlist contents, and pagination.
-- [ ] Pair Soloist and verify audible playback from the TUI.
+- [x] Pair Soloist and verify audible playback from the TUI with the maintainer's Premium account.
 
 Spotify refused the audio key (`0 1`) in the previous librespot playback test.
 This matches [librespot's account compatibility issue](https://github.com/librespot-org/librespot/issues/1649)
@@ -51,6 +50,7 @@ Spotify catalog and audio authorization.
 - [x] Clickable playback controls and seeking from the progress bar.
 - [x] Use the engine's queue to insert tracks ahead of the remaining collection.
 - [x] Keep audio errors visible with retry or reauthorization instructions.
+- [x] Display recognized Soloist pairing failures and restart Soloist from Settings.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
 - [ ] Keyboard rebinding and persistent preferences.
 - [ ] Better catalog artwork display when terminal capabilities permit it.

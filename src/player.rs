@@ -39,6 +39,7 @@ pub enum Request {
     PlayLocal { id: u64, path: PathBuf, volume: u64 },
     UseSpotify,
     Retry,
+    RestartSoloist,
     Shutdown,
 }
 
@@ -46,6 +47,7 @@ pub enum Event {
     Message(Value),
     Notice(String),
     Error(String),
+    PairingFailure(&'static str),
     TrackFailure(&'static str),
     Disconnected,
     Local { id: u64, update: local::Update },
@@ -502,6 +504,11 @@ async fn worker(
                     }
                 }
                 Some(Request::StoreSoloistKey(_)) => {}
+                Some(Request::RestartSoloist) if engine == SpotifyEngine::Soloist => {
+                    if let Some(old) = soloist.take() { old.stop().await; }
+                    soloist = Some(soloist::Handle::spawn(config.clone()));
+                }
+                Some(Request::RestartSoloist) => {}
                 Some(Request::Retry) if engine == SpotifyEngine::Soloist => {
                     if local_file.is_none() && soloist.is_none() {
                         soloist = Some(soloist::Handle::spawn(config.clone()));

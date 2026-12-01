@@ -349,6 +349,7 @@ struct App {
     spotify_engine: SpotifyEngine,
     pending_play: Option<PlaySelection>,
     audio_error: Option<String>,
+    pairing_error: Option<&'static str>,
     track_error: Option<&'static str>,
     local_folder: PathBuf,
     local_entries: Vec<local::Entry>,
@@ -398,6 +399,7 @@ impl App {
             spotify_engine,
             pending_play: None,
             audio_error: None,
+            pairing_error: None,
             track_error: None,
             local_folder: default_music_folder(),
             local_entries: Vec::new(),
@@ -425,12 +427,20 @@ impl App {
     }
 
     fn audio_problem(&self) -> Option<&str> {
-        self.audio_error.as_deref().or(self.track_error)
+        self.pairing_error
+            .or(self.audio_error.as_deref())
+            .or(self.track_error)
     }
 
     fn clear_audio_problem(&mut self) {
         self.audio_error = None;
         self.track_error = None;
+    }
+
+    fn reset_soloist_playback(&mut self) {
+        self.pairing_error = None;
+        self.playback = Playback::default();
+        self.queue.clear();
     }
     fn notice(&mut self, message: impl Into<String>, error: bool) {
         self.message = message.into();
@@ -515,6 +525,7 @@ impl App {
         self.local_id += 1;
         self.local_format.clear();
         self.clear_audio_problem();
+        self.pairing_error = None;
         self.pending_play = None;
         self.playback = Playback {
             buffering: true,
@@ -850,8 +861,7 @@ impl App {
                     Some(Modal::SoloistKey(input)) => {
                         self.use_spotify();
                         self.clear_audio_problem();
-                        self.playback = Playback::default();
-                        self.queue.clear();
+                        self.reset_soloist_playback();
                         let _ = self
                             .player
                             .tx
@@ -998,7 +1008,12 @@ impl App {
             }
             KeyCode::Char('e') if self.nav == 5 => {
                 self.clear_audio_problem();
-                if self.spotify_engine == SpotifyEngine::Soloist || self.streaming_authorized {
+                if self.spotify_engine == SpotifyEngine::Soloist {
+                    self.use_spotify();
+                    self.reset_soloist_playback();
+                    let _ = self.player.tx.send(player::Request::RestartSoloist);
+                    self.notice("Restarting Spotify audio…", false);
+                } else if self.streaming_authorized {
                     self.use_spotify();
                     let _ = self.player.tx.send(player::Request::Retry);
                     self.notice("Connecting Spotify audio…", false);
@@ -1180,6 +1195,7 @@ impl App {
                 if value["type"] == "auth_state" && self.playback.logged_in {
                     self.streaming_authorized = true;
                     self.clear_audio_problem();
+                    self.pairing_error = None;
                     if let Some(item) = self.pending_play.take() {
                         self.play(item);
                     }
@@ -1229,6 +1245,10 @@ impl App {
                 self.notice(message, false);
             }
             player::Event::Error(message) => self.audio_error = Some(message),
+            player::Event::PairingFailure(message) if !self.playback.logged_in => {
+                self.pairing_error = Some(message);
+            }
+            player::Event::PairingFailure(_) => {}
             player::Event::TrackFailure(message) => self.track_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();
@@ -1672,9 +1692,13 @@ mod tests {
         let screen = screen_text(&mut app, 72, 22);
         assert!(screen.contains("Pair Pulso with Spotify"));
         assert!(screen.contains("Spotify mobile app"));
+        app.player_event(player::Event::PairingFailure("Spotify refused pairing"));
+        app.open(false);
+        assert!(screen_text(&mut app, 72, 22).contains("Spotify refused pairing"));
         app.player_event(player::Event::Message(
             json!({"type": "auth_state", "logged_in": true}),
         ));
+        assert!(app.audio_problem().is_none());
         assert!(app.pending_play.is_none());
         assert!(app.message.contains("Opening Test track"));
     }
