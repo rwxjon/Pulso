@@ -4,8 +4,8 @@
 
 Pulso is an interactive terminal music player. Running `pulso` opens a full-screen
 interface with navigation, search, library views, a queue, and playback controls.
-Shell subcommands are secondary automation utilities. The TUI manages the audio
-helper and the temporary OAuth callback listener.
+Shell subcommands are secondary automation utilities. The TUI manages the native audio
+session and the temporary OAuth callback listener.
 
 ## Runtime
 
@@ -16,14 +16,13 @@ flowchart LR
     Catalog --> API[Spotify Web API · HTTPS / PKCE]
     Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
-    Player --> IPC[Local engine control connection]
-    IPC --> Engine[Spotify Soloist child process]
-    Engine --> Audio[PipeWire / PulseAudio]
+    Player --> Engine[librespot]
+    Engine --> Audio[PulseAudio / PipeWire-Pulse]
 ```
 
-One Cargo package contains the UI, data models, workers, and provider code. No
-async runtime is required. Standard channels pass requests and responses between
-the UI and two background worker threads.
+One Cargo package contains the UI, data models, workers, and provider code.
+The terminal uses channels to communicate with a blocking catalog worker and
+a Tokio runtime for the native audio engine.
 
 The UI draws only when dirty or when playback progress advances. The event loop
 polls the local callback socket without blocking during sign-in. Spotify HTTPS
@@ -37,7 +36,7 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/mod.rs` | Input modes, navigation, dialogs, request dispatch, and view state. |
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
-| `player.rs` | Audio helper ownership, local control events, command dispatch, reconnect, and cleanup. |
+| `player.rs` | Native audio session, command dispatch, playback events, reconnect, and cleanup. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
 | `config.rs` | Explicit options, environment, and XDG paths. |
 | `provider.rs`, `providers/spotify.rs` | Existing provider-neutral shell actions and Spotify command translation. |
@@ -49,28 +48,20 @@ interfaces; do not advertise a generic provider implementation before it exists.
 
 ## Audio lifecycle
 
-On startup the audio worker first tries to attach to an existing local Soloist
-endpoint. If none is reachable, it starts the official executable using the
-already saved credentials and a 256 MiB cache. Logs go to a private cache file,
-not over the terminal screen. Errors appear in the player's status area.
+The native engine restores its reusable Spotify credentials when available.
+The worker owns the session, player, mixer, and playback task. Selecting a track
+loads it via the local player handle. Pulso closes the audio session when it exits.
+Player events drive the now-playing display and progress. Commands are handled
+asynchronously.
 
-Soloist exposes a local WebSocket for IPC, bound to loopback with an OS-assigned
-port. The audio worker uses this connection to control the engine.
-
-The worker retains the actual `Child` handle for an engine it starts. On exit it
-closes that engine gracefully, with a bounded termination fallback. It never
-terminates an external engine it attached to. A stale PID file does not grant
-permission to kill any process.
-
-The engine's events provide auth state, playback metadata, queue changes, and
-position updates. Commands are accepted asynchronously; acceptance is not proof
-of audible playback. The UI interpolates progress locally between events.
+Legacy Soloist shell commands run independently of the TUI and use the separately
+installed executable. Pulso keeps their files separate from the native session.
 
 ## Catalog and account model
 
-The Soloist API key authorizes audio; it does not authorize search/library APIs.
-The catalog uses a separate public Spotify application Client ID and user OAuth
-PKCE. No Client Secret is needed or accepted.
+The catalog uses the user's Spotify developer app with OAuth PKCE. Audio uses
+librespot's playback OAuth client. The audio callback is bound to
+`127.0.0.1:5588/login` and the catalog callback to `127.0.0.1:8898/callback`.
 
 `Ctrl+L` opens the account dialog. Before opening Spotify's authorization page,
 Pulso generates a random PKCE verifier and state and binds a temporary listener
@@ -92,7 +83,7 @@ or collaborate on; show this as an API limitation, not an empty success.
 ## Terminal behavior
 
 The UI has explicit input modes for normal navigation, search entry, account setup,
-browser authorization, hidden audio-key entry, reference entry, and help. Typing `q` in
+browser authorization, reference entry, and help. Typing `q` in
 an input does not quit. Paste is bracketed and control characters are removed.
 Unicode text is not split with byte indices.
 
@@ -105,7 +96,7 @@ resize message instead of constructing invalid rectangles.
 A capable engine is distinct from a selected preference, delivered stream, and
 final output signal. No verified-lossless indicator is shown without telemetry
 that proves the delivered stream. Do not infer input quality from PipeWire PCM
-format. Resource measurements must include both Pulso and Soloist.
+format. The native engine requests 320 kbps lossy streams.
 
 Tests cover OAuth validation, private storage, API data parsing, stale responses,
 input modes, rendering sizes, process ownership, local protocol behavior, and
@@ -115,7 +106,7 @@ remain manual integration checks until completed with evidence.
 ## References
 
 - [Ratatui](https://ratatui.rs/)
-- [Soloist WebSocket API](https://developer.spotify.com/documentation/soloist/reference/websocket-api)
+- [librespot](https://github.com/librespot-org/librespot)
 - [Spotify PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Search](https://developer.spotify.com/documentation/web-api/reference/search)
 - [Playlist items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)

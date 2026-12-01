@@ -61,6 +61,8 @@ enum CatalogRequest {
 enum CatalogEvent {
     Page { id: u64, page: Page, append: bool },
     SignedIn,
+    AudioAuthorized(String),
+    AudioAuthError(String),
     Error { id: Option<u64>, message: String },
 }
 
@@ -76,6 +78,13 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
                         .fetch(&url)
                         .map(|page| CatalogEvent::Page { id, page, append }),
                 ),
+                CatalogRequest::CompleteAuth { flow, callback } if flow.is_audio() => {
+                    let event = match catalog.complete_audio_auth(flow, &callback) {
+                        Ok(token) => CatalogEvent::AudioAuthorized(token),
+                        Err(error) => CatalogEvent::AudioAuthError(format!("{error:#}")),
+                    };
+                    (None, Ok(event))
+                }
                 CatalogRequest::CompleteAuth { flow, callback } => (
                     None,
                     catalog
@@ -164,7 +173,7 @@ enum Modal {
     },
     Exchanging,
     SignInError(String),
-    AudioKey(Input),
+    AudioSignIn,
     Reference(Input),
 }
 
@@ -190,6 +199,7 @@ impl Default for Content {
 struct Playback {
     item: MediaItem,
     playing: bool,
+    buffering: bool,
     position_ms: u64,
     received: Instant,
     volume: u64,
@@ -204,6 +214,7 @@ impl Default for Playback {
         Self {
             item: MediaItem::default(),
             playing: false,
+            buffering: false,
             position_ms: 0,
             received: Instant::now(),
             volume: 0,
@@ -236,6 +247,7 @@ impl Playback {
             "playback_state" => {
                 self.item = MediaItem::from_engine(&value["item"]);
                 self.playing = value["status"] == "playing";
+                self.buffering = value["status"] == "loading";
                 self.position_ms = value["position"]["position_ms"].as_u64().unwrap_or(0);
                 self.received = Instant::now();
                 self.volume = value["volume"].as_u64().unwrap_or(0).min(100);
@@ -272,6 +284,8 @@ struct App {
     queue: Vec<MediaItem>,
     client_id: String,
     signed_in: bool,
+    streaming_authorized: bool,
+    pending_play: Option<MediaItem>,
     loading: bool,
     request_id: u64,
     message: String,
@@ -305,6 +319,8 @@ impl App {
             queue: Vec::new(),
             client_id,
             signed_in,
+            streaming_authorized: false,
+            pending_play: None,
             loading: false,
             request_id: 0,
             message: String::new(),
@@ -394,13 +410,26 @@ impl App {
     }
     fn start_sign_in(&mut self, client_id: String) {
         self.client_id = client_id.trim().to_owned();
-        self.modal = Some(match BrowserSignIn::start(&self.client_id) {
+        self.open_sign_in(BrowserSignIn::start(&self.client_id), false);
+    }
+
+    fn open_sign_in(&mut self, attempt: Result<BrowserSignIn>, audio: bool) {
+        self.notice("", false);
+        self.modal = Some(match attempt {
             Ok(sign_in) => Modal::Callback {
                 browser: open_browser(&sign_in.flow.url),
                 sign_in: Box::new(sign_in),
                 input: Input::default(),
             },
-            Err(error) => Modal::SignInError(format!("{error:#}")),
+            Err(error) => {
+                self.pending_play = None;
+                if audio {
+                    self.notice(format!("{error:#}"), true);
+                    Modal::AudioSignIn
+                } else {
+                    Modal::SignInError(format!("{error:#}"))
+                }
+            }
         });
     }
 
@@ -428,7 +457,16 @@ impl App {
         };
         match sign_in.poll() {
             Ok(Some(callback)) => self.finish_sign_in(callback),
-            Err(error) => self.modal = Some(Modal::SignInError(format!("{error:#}"))),
+            Err(error) => {
+                let audio = sign_in.flow.is_audio();
+                self.pending_play = None;
+                self.modal = Some(if audio {
+                    self.notice(format!("{error:#}"), true);
+                    Modal::AudioSignIn
+                } else {
+                    Modal::SignInError(format!("{error:#}"))
+                });
+            }
             Ok(None) if matches!(browser.try_recv(), Ok(false)) => {
                 self.notice("Could not open your browser. Check the default browser and press Ctrl+O to retry.", true);
             }
@@ -441,13 +479,18 @@ impl App {
     }
     fn play(&mut self, item: MediaItem) {
         if !self.playback.logged_in {
-            self.notice(
-                "One-time audio pairing: select Pulso in Spotify's device picker, then play here.",
-                true,
-            );
+            self.pending_play = Some(item);
+            if self.streaming_authorized {
+                let _ = self.player.tx.send(player::Request::Retry);
+                self.notice(
+                    "Connecting audio. Your selection will play when ready.",
+                    false,
+                );
+            } else {
+                self.modal = Some(Modal::AudioSignIn);
+            }
             return;
         }
-        self.player.command("activate", json!({}));
         self.player.command("play", json!({"uri":item.uri}));
         self.notice(format!("Opening {}…", item.title), false);
     }
@@ -491,9 +534,7 @@ impl App {
     }
     fn input(&mut self) -> Option<&mut Input> {
         match self.modal.as_mut() {
-            Some(Modal::Client(input) | Modal::AudioKey(input) | Modal::Reference(input)) => {
-                Some(input)
-            }
+            Some(Modal::Client(input) | Modal::Reference(input)) => Some(input),
             Some(Modal::Callback { input, .. }) => Some(input),
             _ if self.search_edit => Some(&mut self.search),
             _ => None,
@@ -513,6 +554,7 @@ impl App {
             }
             if key.code == KeyCode::Esc {
                 self.modal = None;
+                self.pending_play = None;
                 return false;
             }
             if ctrl && key.code == KeyCode::Char('o') {
@@ -536,8 +578,8 @@ impl App {
                 match self.modal.take() {
                     Some(Modal::Client(input)) => self.start_sign_in(input.text),
                     Some(Modal::SignInError(_)) => self.login(),
-                    Some(Modal::AudioKey(input)) => {
-                        let _ = self.player.tx.send(player::Request::StoreKey(input.text));
+                    Some(Modal::AudioSignIn) => {
+                        self.open_sign_in(BrowserSignIn::start_audio(), true)
                     }
                     Some(Modal::Reference(input)) => {
                         match crate::providers::spotify::normalize_reference(
@@ -600,6 +642,10 @@ impl App {
             KeyCode::Enter if self.sidebar_focus => self.navigate(self.nav_cursor),
             KeyCode::Enter if self.needs_catalog_setup() => self.login(),
             KeyCode::Enter => self.open(ctrl),
+            KeyCode::Esc if self.pending_play.is_some() => {
+                self.pending_play = None;
+                self.notice("Pending playback cancelled.", false);
+            }
             KeyCode::Backspace | KeyCode::Esc => self.back(),
             KeyCode::Char(' ') => self.player.command(if self.playback.playing {"pause"} else {"play"}, json!({})),
             KeyCode::Char('n') => self.player.command("skip_next", json!({})),
@@ -615,13 +661,20 @@ impl App {
                 self.player.command("set_repeat_context", json!({"enabled":mode=="context"}));
             }
             KeyCode::Char('r') if ctrl => { if let Some(url) = self.content.source.clone() { self.fetch(url, false); } }
-            KeyCode::Char('a') => { if let Some(item) = self.selected().filter(|i| i.kind == "track") { self.player.command("add_to_queue", json!({"uri":item.uri})); self.notice(format!("Adding {} to queue…", item.title), false); } }
+            KeyCode::Char('a') => { if let Some(item) = self.selected().filter(|i| i.kind == "track") { self.player.command("add_to_queue", json!({"uri":item.uri,"title":item.title,"duration_ms":item.duration_ms})); self.notice(format!("Adding {} to queue…", item.title), false); } }
             KeyCode::Char('[') | KeyCode::Char(']') if self.nav == 0 && self.signed_in => {
                 self.search_type = (self.search_type + if key.code == KeyCode::Char(']') {1} else {3}) % TYPES.len();
                 self.search();
             }
-            KeyCode::Char('e') if self.nav == 5 => { let _ = self.player.tx.send(player::Request::Retry); }
-            KeyCode::Char('K') if self.nav == 5 => self.modal = Some(Modal::AudioKey(Input::default())),
+            KeyCode::Char('e') if self.nav == 5 => {
+                if self.streaming_authorized {
+                    let _ = self.player.tx.send(player::Request::Retry);
+                    self.notice("Connecting Spotify audio…", false);
+                } else {
+                    self.modal = Some(Modal::AudioSignIn);
+                }
+            }
+            KeyCode::Char('A') if self.nav == 5 => self.modal = Some(Modal::AudioSignIn),
             _ => {}
         }
         false
@@ -660,6 +713,16 @@ impl App {
                     self.navigate(self.nav);
                 }
             }
+            CatalogEvent::AudioAuthorized(token) => {
+                self.modal = None;
+                self.notice("Connecting Spotify audio…", false);
+                let _ = self.player.tx.send(player::Request::Connect(token));
+            }
+            CatalogEvent::AudioAuthError(message) => {
+                self.pending_play = None;
+                self.notice(message, true);
+                self.modal = Some(Modal::AudioSignIn);
+            }
             CatalogEvent::Error { id: None, message } => {
                 self.modal = Some(Modal::SignInError(message));
             }
@@ -677,6 +740,12 @@ impl App {
         match event {
             player::Event::Message(value) => {
                 self.playback.event(&value);
+                if value["type"] == "auth_state" && self.playback.logged_in {
+                    self.streaming_authorized = true;
+                    if let Some(item) = self.pending_play.take() {
+                        self.play(item);
+                    }
+                }
                 if value["type"] == "queue_changed" {
                     self.queue = value["upcoming"]
                         .as_array()
@@ -708,6 +777,10 @@ impl App {
                 self.notice(message, false);
             }
             player::Event::Error(message) => self.notice(message, true),
+            player::Event::Disconnected => {
+                self.playback = Playback::default();
+                self.pending_play = None;
+            }
         }
     }
 }
@@ -735,6 +808,7 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
     let client_id = catalog.client_id.clone();
     let signed_in = catalog.signed_in();
     let (catalog_tx, catalog_rx) = catalog_worker(catalog);
+    let streaming_authorized = Player::has_credentials(&config);
     let player = Player::spawn(config);
     enable_raw_mode()?;
     let _guard = TerminalGuard;
@@ -747,6 +821,7 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in);
+    app.streaming_authorized = streaming_authorized;
     let mut dirty = true;
     let mut last_draw = Instant::now();
     loop {
@@ -897,6 +972,32 @@ mod tests {
         assert!(!screen_text(&mut app, 72, 22).contains("Set up Spotify"));
         app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         assert!(app.search_edit);
+    }
+
+    #[test]
+    fn first_track_waits_for_audio_authorization_and_escape_cancels() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.content.items.push(MediaItem {
+            uri: "spotify:track:0123456789abcdefghijAB".into(),
+            title: "Test track".into(),
+            ..MediaItem::default()
+        });
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.key(enter);
+        assert!(matches!(app.modal, Some(Modal::AudioSignIn)));
+        assert_eq!(app.pending_play.as_ref().unwrap().title, "Test track");
+        assert!(screen_text(&mut app, 72, 22).contains("CONNECT SPOTIFY AUDIO"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.pending_play.is_none());
+        app.key(enter);
+        app.modal = None;
+        app.player_event(player::Event::Message(json!({
+            "type": "auth_state", "logged_in": true
+        })));
+        assert!(app.streaming_authorized);
+        assert!(app.pending_play.is_none());
+        assert!(app.message.contains("Opening Test track"));
     }
 
     #[test]

@@ -6,10 +6,6 @@ Pulso is a full-screen music player written in Rust. Open `pulso` and stay in on
 terminal: search, browse your library, manage the queue, and control playback.
 Spotify is the first provider; other audio sources are planned.
 
-**Early development:** the terminal UI and official API integrations are implemented.
-Real-account search, library access, and audible playback still need end-to-end
-verification. Pulso does not claim that a selected quality setting proves lossless.
-
 ## Open the player
 
 ```sh
@@ -17,12 +13,11 @@ cargo install --path . --locked
 pulso
 ```
 
-Linux is the initial target. Spotify playback requires a separately installed
-[Spotify Soloist 1.4+](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates),
-a Premium account, and a working PipeWire or PulseAudio session.
-
-Pulso starts and stops its local audio helper automatically. There is no web UI,
-hosted backend, autostart service, or second terminal to maintain.
+Linux is the initial target. Install the PulseAudio development package to build
+Pulso (`pulseaudio-libs-devel` on Fedora or `libpulse-dev` on Debian/Ubuntu).
+Playback uses Spotify Premium and a local PulseAudio or PipeWire-Pulse session.
+Pulso embeds [librespot](https://github.com/librespot-org/librespot) and opens
+the audio output inside the terminal process.
 
 ## Inside Pulso
 
@@ -30,7 +25,7 @@ hosted backend, autostart service, or second terminal to maintain.
 - **Liked songs, playlists, recently played:** your real Spotify library, with pagination.
 - **Queue:** upcoming tracks, with a shortcut to add a selected song.
 - **Now playing:** title, artist, album, elapsed time, progress, volume, shuffle, and repeat.
-- **Settings:** connect your catalog account, save your audio key, and retry the engine.
+- **Settings:** connect the catalog, authorize playback, and retry audio.
 - **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.
 
 Network requests and audio events are processed outside the drawing loop. Pulso
@@ -42,8 +37,9 @@ redraws on changes and updates progress at two frames per second while playing.
    sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to begin. Confirm
    your Spotify Web API application's public Client ID, approve access in the
    browser on the same computer, then return to Pulso.
-2. **Pair audio for playback.** If needed, enter your Soloist API key in
-   **Settings → Shift+K**. Select **Pulso** once in Spotify's device picker.
+2. **Authorize audio.** Select a track and press **Enter**. Approve the playback
+   permission in the browser and return to Pulso. Pulso uses the saved audio
+   session on future launches.
 
 Register this exact redirect URI in your Spotify application:
 
@@ -54,8 +50,7 @@ http://127.0.0.1:8898/callback
 Pulso receives the browser's redirect automatically on that local address and
 confirms sign-in in the terminal. It refreshes your session on later launches.
 
-The Soloist key already saved by `pulso spotify setup` remains usable. See the
-[full Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
+See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 
 ## Controls
 
@@ -80,17 +75,12 @@ The Soloist key already saved by `pulso spotify setup` remains usable. See the
 | `Ctrl+O` | Open a Spotify link or URI |
 | `Ctrl+R` | Reload the current catalog view |
 | `?` | Help |
-| `q` / `Ctrl+C` | Quit; stop the audio helper Pulso started |
-
-An already running Soloist instance can be attached to; Pulso does not stop an
-externally owned engine when quitting. Normal use does not require starting one.
+| `q` / `Ctrl+C` | Quit |
 
 ## Quality
 
-Soloist supports Spotify lossless up to 24-bit/44.1 kHz with Premium. Enable it
-for the **Pulso Connect device** in Spotify's device-specific quality settings.
-The current delivered stream and the complete output path remain **unverified**
-until measured. Pulso does not re-encode the music or show a false lossless badge.
+Native playback requests Spotify's 320 kbps quality setting. Actual availability
+depends on Spotify and the account. This engine plays lossy streams.
 
 ## Configuration and development
 
@@ -100,8 +90,8 @@ The audio cache defaults to `$XDG_CACHE_HOME/pulso/spotify` or
 `PULSO_DATA_DIR`, `PULSO_CACHE_DIR`, or `PULSO_SPOTIFY_CLIENT_ID` to override defaults.
 `.env` files are not automatically loaded.
 
-Shell utilities such as `pulso doctor`, `pulso now --json`, and `pulso play` remain
-available for scripts. `pulso ui` explicitly opens the same default player.
+Legacy Soloist shell utilities such as `pulso now --json` and `pulso play` require
+a separate Soloist installation. `pulso ui` explicitly opens the same default player.
 
 ```sh
 cargo fmt --all -- --check
@@ -110,7 +100,7 @@ cargo test --locked
 ```
 
 Read the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), and
-[contribution guide](CONTRIBUTING.md). Tests use synthetic data and fake engines;
+[contribution guide](CONTRIBUTING.md). Tests use synthetic data;
 they do not authenticate a real account or play music.
 
 ## License

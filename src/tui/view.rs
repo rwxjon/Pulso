@@ -63,17 +63,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         ]),
         head[0],
     );
-    let (provider, status) = if app.playback.logged_in {
-        ("SPOTIFY", "● AUDIO READY")
-    } else if app.playback.connected {
-        ("SPOTIFY · PAIR AUDIO", "Select Pulso in Spotify")
-    } else {
-        ("SPOTIFY", "◌ AUDIO CONNECTING")
-    };
+    let audio_hint = audio_hint(app);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(provider).fg(GREEN).bold(),
-            Line::from(status).fg(MUTED),
+            Line::from("SPOTIFY · NATIVE AUDIO").fg(GREEN).bold(),
+            Line::from(audio_hint.map_or("● Audio ready", |(status, _)| status)).fg(MUTED),
         ])
         .alignment(Alignment::Right),
         head[2],
@@ -83,7 +77,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         .split(rows[1]);
     draw_sidebar(frame, app, body[0]);
     draw_content(frame, app, body[1]);
-    draw_player(frame, app, rows[2]);
+    draw_player(frame, app, rows[2], audio_hint);
     let message = if app.loading {
         "Loading Spotify…"
     } else {
@@ -377,7 +371,7 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         rows[0],
     );
     frame.render_widget(
-        Paragraph::new("Sign in once for search and your library.")
+        Paragraph::new("Sign in to browse and play your music.")
             .centered()
             .fg(MUTED),
         rows[1],
@@ -398,28 +392,19 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     let lines = vec![
-        Line::from(""),
-        Line::from("  Make yourself at home").fg(TEXT).bold(),
-        Line::from(""),
         Line::from("  ACCOUNT").fg(GREEN).bold(),
         Line::from(if app.signed_in {
-            "  Spotify catalog is connected."
+            "  Spotify catalog connected"
         } else {
-            "  Connect your account for search, likes, and playlists."
+            "  Spotify account disconnected"
         })
         .fg(MUTED),
-        Line::from("  Ctrl+L  Sign in / reconnect Spotify").fg(TEXT),
+        Line::from("  Ctrl+L  Connect or reconnect the catalog").fg(TEXT),
         Line::from(""),
-        Line::from("  AUDIO").fg(GREEN).bold(),
-        Line::from("  K       Set your Soloist API key (hidden input)").fg(TEXT),
-        Line::from("  e       Retry the audio connection").fg(TEXT),
-        Line::from("  First use: select Pulso in Spotify's device picker once.").fg(MUTED),
-        Line::from(""),
-        Line::from("  QUALITY").fg(GREEN).bold(),
-        Line::from("  Lossless-capable engine · current stream unverified").fg(MUTED),
-        Line::from("  Enable Lossless for Pulso in Spotify's device settings.").fg(MUTED),
-        Line::from(""),
-        Line::from("  One terminal. No web interface or background service.").fg(PURPLE),
+        Line::from("  NATIVE AUDIO").fg(GREEN).bold(),
+        Line::from("  e       Connect or retry audio").fg(TEXT),
+        Line::from("  Shift+A Authorize audio again").fg(TEXT),
+        Line::from("  Configured maximum bitrate · 320 kbps").fg(MUTED),
     ];
     frame.render_widget(
         Paragraph::new(lines)
@@ -429,8 +414,45 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_player(frame: &mut Frame, app: &App, area: Rect) {
+fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
+    if app.playback.logged_in {
+        None
+    } else if !app.signed_in {
+        Some((
+            "Sign in to play",
+            "Press Ctrl+L to connect your Spotify account.",
+        ))
+    } else if !app.streaming_authorized {
+        Some((
+            "Authorize Spotify audio",
+            "Press Enter on a track, or open Settings (6) and press e.",
+        ))
+    } else {
+        Some((
+            "Waiting for native audio",
+            "To retry the connection, open Settings (6) and press e.",
+        ))
+    }
+}
+
+fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&str, &str)>) {
     frame.render_widget(panel(" NOW PLAYING "), area);
+    if let Some((heading, hint)) = audio_hint.or_else(|| {
+        app.playback.item.uri.is_empty().then_some((
+            "Ready to play",
+            "Select a track and press Enter to play it here.",
+        ))
+    }) {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(heading).fg(GREEN).bold(),
+                Line::from(hint).fg(TEXT),
+            ])
+            .wrap(Wrap { trim: true }),
+            area.inner(ratatui::layout::Margin::new(2, 1)),
+        );
+        return;
+    }
     let cols = Layout::horizontal([
         Constraint::Length(9),
         Constraint::Min(10),
@@ -499,7 +521,9 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect) {
             .alignment(Alignment::Right),
         progress[2],
     );
-    let state = if app.playback.playing {
+    let state = if app.playback.buffering {
+        "◌  BUFFERING"
+    } else if app.playback.playing {
         "Ⅱ  PLAYING"
     } else {
         "▶  PAUSED"
@@ -561,7 +585,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
         Modal::Client(input) => (
             " CONNECT SPOTIFY ",
             vec![
-                "Connect search and your music library.",
+                "Authorize playback, search and your music library.",
                 "",
                 "Enter your Spotify app's Client ID (not the Client Secret).",
                 "Dashboard: https://developer.spotify.com/dashboard",
@@ -593,24 +617,22 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
             None,
             false,
         ),
+        Modal::AudioSignIn => (
+            " CONNECT SPOTIFY AUDIO ",
+            vec![
+                "Authorize streaming once in your browser.",
+                "Return to Pulso to play music from this terminal.",
+                "",
+                "Enter  Open Spotify     Esc  Cancel",
+            ],
+            None,
+            false,
+        ),
         Modal::SignInError(message) => (
             " SPOTIFY SIGN-IN ",
             vec![message.as_str(), "", "Enter  Try again     Esc  Close"],
             None,
             false,
-        ),
-        Modal::AudioKey(input) => (
-            " SPOTIFY AUDIO KEY ",
-            vec![
-                "Paste your Spotify Soloist API key.",
-                "Input is hidden and passed privately to Spotify's engine.",
-                "",
-                "This key enables audio. The Web API Client ID is separate.",
-                "",
-                "SOLOIST API KEY",
-            ],
-            Some(input),
-            true,
         ),
         Modal::Reference(input) => (
             " OPEN MUSIC ",
