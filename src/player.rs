@@ -1,33 +1,45 @@
 use std::{
-    fs,
-    io::{self, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
-    process::{Child, Command, Stdio},
+    collections::VecDeque,
+    fs::DirBuilder,
+    os::unix::fs::DirBuilderExt,
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
+use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, Spirc};
+use librespot_core::{
+    Session, SessionConfig, SpotifyUri, authentication::Credentials, cache::Cache,
+};
+use librespot_metadata::audio::UniqueFields;
+use librespot_playback::{
+    audio_backend,
+    config::{AudioFormat, Bitrate, PlayerConfig},
+    mixer::{Mixer, MixerConfig, softmixer::SoftMixer},
+    player::{Player as AudioPlayer, PlayerEvent},
+};
 use serde_json::{Value, json};
-use tungstenite::{Message, WebSocket};
+use tokio::{sync::mpsc as async_mpsc, task::JoinHandle as Task};
 
-use crate::config::Config;
+use crate::{catalog, config::Config};
 
 pub enum Request {
     Command(Value),
-    StoreKey(String),
+    Connect(String),
     Retry,
     Shutdown,
 }
+
 pub enum Event {
     Message(Value),
     Notice(String),
     Error(String),
+    Disconnected,
 }
 
 pub struct Player {
-    pub tx: Sender<Request>,
+    pub tx: async_mpsc::UnboundedSender<Request>,
     pub rx: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
 }
@@ -35,7 +47,7 @@ pub struct Player {
 impl Player {
     #[cfg(test)]
     pub fn fake() -> Self {
-        let (tx, _) = mpsc::channel();
+        let (tx, _) = async_mpsc::unbounded_channel();
         let (_, rx) = mpsc::channel();
         Self {
             tx,
@@ -43,10 +55,28 @@ impl Player {
             worker: None,
         }
     }
+
+    pub fn has_credentials(config: &Config) -> bool {
+        config.data_dir.join("native/credentials.json").is_file()
+    }
+
     pub fn spawn(config: Config) -> Self {
-        let (tx, requests) = mpsc::channel();
+        let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();
-        let worker = thread::spawn(move || worker(config, requests, events));
+        let worker = thread::spawn(move || {
+            match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(worker(config, requests, events)),
+                Err(_) => {
+                    let _ = events.send(Event::Error(
+                        "Could not start the native audio runtime".into(),
+                    ));
+                }
+            }
+        });
         Self {
             tx,
             rx,
@@ -54,11 +84,9 @@ impl Player {
         }
     }
 
-    pub fn command(&self, name: &str, fields: Value) {
-        let mut command = fields;
-        command["type"] = json!("command");
-        command["command"] = json!(name);
-        let _ = self.tx.send(Request::Command(command));
+    pub fn command(&self, name: &str, mut fields: Value) {
+        fields["command"] = json!(name);
+        let _ = self.tx.send(Request::Command(fields));
     }
 }
 
@@ -71,307 +99,340 @@ impl Drop for Player {
     }
 }
 
-struct Engine(Child);
-impl Drop for Engine {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_some() {
-            return;
+struct NativePlayer {
+    spirc: Spirc,
+    session: Session,
+    task: Task<()>,
+    audio_events: async_mpsc::UnboundedReceiver<PlayerEvent>,
+    state: Value,
+    queue: VecDeque<QueuedTrack>,
+}
+
+struct QueuedTrack {
+    uri: String,
+    title: String,
+    duration_ms: u64,
+}
+
+impl NativePlayer {
+    async fn connect(config: Config, token: Option<String>) -> Result<Self> {
+        let data = config.data_dir.join("native");
+        let audio = config.cache_dir.join("native");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&data)?;
+        let cache = Cache::new(
+            Some(data.clone()),
+            Some(data),
+            Some(audio),
+            Some(256 * 1024 * 1024),
+        )?;
+        let initial_volume = cache.volume().unwrap_or(u16::MAX / 2);
+        let credentials = token
+            .map(Credentials::with_access_token)
+            .or_else(|| cache.credentials())
+            .context("Authorize Spotify audio in Settings (6), then press e")?;
+        let session = Session::new(SessionConfig::default(), Some(cache));
+        let mixer = std::sync::Arc::new(SoftMixer::open(MixerConfig::default())?);
+        let backend = audio_backend::find(Some("pulseaudio".into()))
+            .context("PulseAudio output is unavailable")?;
+        let audio = AudioPlayer::new(
+            PlayerConfig {
+                bitrate: Bitrate::Bitrate320,
+                position_update_interval: Some(Duration::from_secs(2)),
+                ..PlayerConfig::default()
+            },
+            session.clone(),
+            mixer.get_soft_volume(),
+            move || backend(None, AudioFormat::S16),
+        );
+        let audio_events = audio.get_player_event_channel();
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            Spirc::new(
+                ConnectConfig {
+                    name: "Pulso".into(),
+                    initial_volume,
+                    ..ConnectConfig::default()
+                },
+                session.clone(),
+                credentials,
+                audio,
+                mixer,
+            ),
+        )
+        .await;
+        let (spirc, task) = match result {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(_)) => {
+                session.shutdown();
+                anyhow::bail!(
+                    "Spotify rejected or interrupted the audio connection. Press A in Settings to authorize it again."
+                );
+            }
+            Err(_) => {
+                session.shutdown();
+                anyhow::bail!("Spotify audio connection timed out. Press e in Settings to retry.");
+            }
+        };
+        Ok(Self {
+            spirc,
+            session,
+            task: tokio::spawn(task),
+            audio_events,
+            state: json!({"type":"playback_state","status":"stopped","volume":percent(initial_volume),"is_active":true}),
+            queue: VecDeque::new(),
+        })
+    }
+
+    fn load(&self, uri: &str) -> Result<()> {
+        let uri = SpotifyUri::from_uri(uri)?;
+        let options = LoadRequestOptions {
+            start_playing: true,
+            ..Default::default()
+        };
+        let request = match uri {
+            SpotifyUri::Track { .. } | SpotifyUri::Episode { .. } => {
+                LoadRequest::from_tracks(vec![uri.to_uri()?], options)
+            }
+            SpotifyUri::Album { .. } | SpotifyUri::Playlist { .. } => {
+                LoadRequest::from_context_uri(uri.to_uri()?, options)
+            }
+            _ => anyhow::bail!("Select a track, album, playlist, or episode to play"),
+        };
+        self.spirc.activate()?;
+        self.spirc.load(request)?;
+        Ok(())
+    }
+
+    fn next(&mut self, events: &Sender<Event>) -> Result<()> {
+        if let Some(track) = self.queue.front() {
+            self.load(&track.uri)?;
+            self.queue.pop_front();
+            self.emit_queue(events);
+        } else {
+            self.spirc.next()?;
         }
-        // The PID belongs to this exact Child; never signal an externally attached engine.
-        unsafe {
-            libc::kill(self.0.id() as i32, libc::SIGTERM);
+        Ok(())
+    }
+
+    fn emit_queue(&self, events: &Sender<Event>) {
+        let upcoming: Vec<_> = self
+            .queue
+            .iter()
+            .map(|track| {
+                json!({"item": {
+                    "uri":track.uri,
+                    "entity_type":"track",
+                    "decorations":{
+                        "identity":{"name":track.title},
+                        "playback":{"duration_ms":track.duration_ms}
+                    }
+                }})
+            })
+            .collect();
+        let _ = events.send(Event::Message(
+            json!({"type":"queue_changed","upcoming":upcoming}),
+        ));
+    }
+
+    fn command(&mut self, input: Value, events: &Sender<Event>) -> Result<()> {
+        let enabled = input["enabled"].as_bool().unwrap_or_default();
+        match input["command"].as_str().unwrap_or_default() {
+            "play" => match input["uri"].as_str() {
+                Some(uri) => self.load(uri)?,
+                None => self.spirc.play()?,
+            },
+            "pause" => self.spirc.pause()?,
+            "skip_next" => self.next(events)?,
+            "skip_prev" => self.spirc.prev()?,
+            "seek" => self.spirc.set_position_ms(
+                input["position_ms"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(u32::MAX.into()) as u32,
+            )?,
+            "set_volume" => {
+                let percent = input["volume"].as_u64().unwrap_or(0).min(100);
+                self.spirc
+                    .set_volume(((percent * u64::from(u16::MAX) + 50) / 100) as u16)?;
+            }
+            "set_shuffle" => self.spirc.shuffle(enabled)?,
+            "set_repeat_context" => self.spirc.repeat(enabled)?,
+            "set_repeat_track" => self.spirc.repeat_track(enabled)?,
+            "add_to_queue" => {
+                let uri = input["uri"]
+                    .as_str()
+                    .context("Select a Spotify track to queue")?;
+                ensure!(
+                    matches!(SpotifyUri::from_uri(uri)?, SpotifyUri::Track { .. }),
+                    "Select a Spotify track to queue"
+                );
+                self.queue.push_back(QueuedTrack {
+                    uri: uri.into(),
+                    title: input["title"].as_str().unwrap_or(uri).into(),
+                    duration_ms: input["duration_ms"].as_u64().unwrap_or_default(),
+                });
+                self.emit_queue(events);
+            }
+            "get_queue" => self.emit_queue(events),
+            _ => anyhow::bail!("Unsupported audio command"),
         }
-        for _ in 0..10 {
-            if self.0.try_wait().ok().flatten().is_some() {
+        Ok(())
+    }
+
+    fn event(&mut self, event: PlayerEvent, events: &Sender<Event>) {
+        match event {
+            PlayerEvent::TrackChanged { audio_item } => {
+                let (artists, album) = match &audio_item.unique_fields {
+                    UniqueFields::Track { artists, album, .. } => (artists.iter().map(|artist| json!({"entity":{"decorations":{"identity":{"name":catalog::clean(&artist.name)}}}})).collect::<Vec<_>>(), album.as_str()),
+                    _ => (Vec::new(), ""),
+                };
+                self.state["item"] = json!({
+                    "uri": audio_item.uri,
+                    "entity_type": if matches!(audio_item.track_id, SpotifyUri::Episode { .. }) { "episode" } else { "track" },
+                    "decorations": {
+                        "identity":{"name":catalog::clean(&audio_item.name)},
+                        "creators":artists,
+                        "parent":{"entity":{"decorations":{"identity":{"name":catalog::clean(album)}}}},
+                        "playback":{"duration_ms":audio_item.duration_ms}
+                    }
+                });
+            }
+            PlayerEvent::Playing { position_ms, .. } => self.position("playing", position_ms),
+            PlayerEvent::Loading { position_ms, .. } => self.position("loading", position_ms),
+            PlayerEvent::Paused { position_ms, .. } => self.position("paused", position_ms),
+            PlayerEvent::Stopped { .. } => self.position("stopped", 0),
+            PlayerEvent::PositionChanged { position_ms, .. }
+            | PlayerEvent::PositionCorrection { position_ms, .. }
+            | PlayerEvent::Seeked { position_ms, .. } => {
+                self.state["position"]["position_ms"] = json!(position_ms)
+            }
+            PlayerEvent::VolumeChanged { volume } => self.state["volume"] = json!(percent(volume)),
+            PlayerEvent::ShuffleChanged { shuffle } => {
+                self.state["options"]["shuffle"] = json!(shuffle)
+            }
+            PlayerEvent::RepeatChanged { context, track } => {
+                self.state["options"]["repeat"] = json!(if track {
+                    "track"
+                } else if context {
+                    "context"
+                } else {
+                    "off"
+                })
+            }
+            PlayerEvent::Unavailable { .. } => {
+                self.position("stopped", 0);
+                let _ = events.send(Event::Error("Spotify could not load this track. Try another track and check your Premium account.".into()));
+            }
+            PlayerEvent::EndOfTrack { .. }
+                if !self.queue.is_empty() && self.state["options"]["repeat"] != "track" =>
+            {
+                if let Err(error) = self.next(events) {
+                    let _ = events.send(Event::Error(error.to_string()));
+                }
                 return;
             }
-            thread::sleep(Duration::from_millis(50));
+            _ => return,
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = events.send(Event::Message(self.state.clone()));
+    }
+
+    fn position(&mut self, status: &str, position_ms: u32) {
+        self.state["status"] = json!(status);
+        self.state["position"]["position_ms"] = json!(position_ms);
+    }
+
+    async fn close(mut self) {
+        let _ = self.spirc.shutdown();
+        if tokio::time::timeout(Duration::from_millis(750), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+        }
+        self.session.shutdown();
     }
 }
 
-fn worker(config: Config, requests: Receiver<Request>, events: Sender<Event>) {
-    let mut engine: Option<Engine> = None;
-    let mut socket: Option<WebSocket<TcpStream>> = None;
-    let mut attempted = false;
-    let mut last_connect = Instant::now() - Duration::from_secs(2);
+fn percent(volume: u16) -> u64 {
+    (u64::from(volume) * 100 + u64::from(u16::MAX) / 2) / u64::from(u16::MAX)
+}
+
+async fn worker(
+    config: Config,
+    mut requests: async_mpsc::UnboundedReceiver<Request>,
+    events: Sender<Event>,
+) {
+    let mut native: Option<NativePlayer> = None;
+    let mut connecting = Player::has_credentials(&config)
+        .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None)));
     loop {
-        while let Ok(request) = requests.try_recv() {
-            match request {
-                Request::Shutdown => return,
-                Request::Retry => {
-                    attempted = false;
-                    last_connect = Instant::now() - Duration::from_secs(2);
+        tokio::select! {
+            request = requests.recv() => match request {
+                Some(Request::Shutdown) | None => break,
+                Some(Request::Connect(token)) => {
+                    if let Some(old) = connecting.take() { old.abort(); }
+                    if let Some(old) = native.take() { old.close().await; }
+                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), Some(token))));
                 }
-                Request::StoreKey(key) => match save_key(&config, &key) {
-                    Ok(()) => {
-                        attempted = false;
-                        let _ =
-                            events.send(Event::Notice("Audio key saved. Starting Spotify…".into()));
+                Some(Request::Retry) if connecting.is_none() && native.is_none() => {
+                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), None)));
+                }
+                Some(Request::Retry) => {}
+                Some(Request::Command(input)) => {
+                    if let Some(player) = &mut native {
+                        if let Err(error) = player.command(input, &events) {
+                            let _ = events.send(Event::Error(error.to_string()));
+                        }
+                    } else if input["command"] != "get_queue" {
+                        let _ = events.send(Event::Notice("Audio is offline. Open Settings (6) to connect.".into()));
                     }
-                    Err(error) => {
-                        let _ = events.send(Event::Error(format!("{error:#}")));
+                }
+            },
+            result = async { connecting.as_mut().expect("guarded").await }, if connecting.is_some() => {
+                connecting = None;
+                match result {
+                    Ok(Ok(player)) => {
+                        let _ = events.send(Event::Message(json!({"type":"auth_state","logged_in":true,"is_active":true})));
+                        let _ = events.send(Event::Message(player.state.clone()));
+                        native = Some(player);
                     }
-                },
-                Request::Command(command) => {
-                    let result = socket
-                        .as_mut()
-                        .context("Audio engine is connecting; try again shortly")
-                        .and_then(|ws| {
-                            ws.send(Message::Text(command.to_string().into()))
-                                .map_err(Into::into)
-                        });
-                    if let Err(error) = result {
+                    Ok(Err(error)) => {
+                        let _ = events.send(Event::Disconnected);
                         let _ = events.send(Event::Error(error.to_string()));
                     }
-                }
-            }
-        }
-        if let Some(child) = engine.as_mut()
-            && let Ok(Some(status)) = child.0.try_wait()
-        {
-            let message = if status.code() == Some(10) {
-                "Soloist expired. Download a current build from Spotify."
-            } else {
-                "Spotify audio stopped. Open Settings (6) to enter your Soloist key or retry."
-            };
-            let _ = events.send(Event::Error(message.into()));
-            engine = None;
-            socket = None;
-        }
-        if socket.is_none() && last_connect.elapsed() >= Duration::from_secs(2) {
-            last_connect = Instant::now();
-            match connect(&config) {
-                Ok(ws) => {
-                    socket = Some(ws);
-                    let _ = events.send(Event::Notice("Spotify audio connected".into()));
-                }
-                Err(_) if !attempted && engine.is_none() => {
-                    attempted = true;
-                    match start_engine(&config) {
-                        Ok(child) => {
-                            engine = Some(Engine(child));
-                            let _ = events.send(Event::Notice("Starting Spotify audio…".into()));
-                        }
-                        Err(error) => {
-                            let _ = events.send(Event::Error(format!("{error:#}")));
-                        }
+                    Err(_) => {
+                        let _ = events.send(Event::Disconnected);
+                        let _ = events.send(Event::Error("Native audio could not start.".into()));
                     }
                 }
-                Err(_) => {}
-            }
-        }
-        if let Some(ws) = socket.as_mut() {
-            match ws.read() {
-                Ok(Message::Text(message)) => {
-                    if let Ok(value) = serde_json::from_str::<Value>(&message) {
-                        let event_type = value["type"].as_str().unwrap_or_default();
-                        if event_type == "auth_state" && value["logged_in"] == true {
-                            for name in ["get_state", "get_queue"] {
-                                let _ = ws.send(Message::Text(
-                                    json!({"type":"command","command":name}).to_string().into(),
-                                ));
-                            }
-                        }
-                        if matches!(
-                            event_type,
-                            "track_changed"
-                                | "playback_changed"
-                                | "volume_changed"
-                                | "options_changed"
-                                | "context_changed"
-                        ) {
-                            let _ = ws.send(Message::Text(
-                                json!({"type":"command","command":"get_state"})
-                                    .to_string()
-                                    .into(),
-                            ));
-                        }
-                        let _ = events.send(Event::Message(value));
-                    }
+            },
+            event = async { native.as_mut().expect("guarded").audio_events.recv().await }, if native.is_some() => {
+                if let Some(event) = event && let Some(player) = &mut native {
+                    player.event(event, &events);
+                } else if let Some(player) = native.take() {
+                    player.close().await;
+                    let _ = events.send(Event::Disconnected);
+                    let _ = events.send(Event::Error("Spotify audio disconnected. Press e in Settings to reconnect.".into()));
                 }
-                Ok(Message::Close(_)) => {
-                    socket = None;
-                    let _ = events.send(Event::Notice("Reconnecting Spotify audio…".into()));
+            },
+            _ = tokio::time::sleep(Duration::from_secs(1)), if native.is_some() => {
+                if native.as_ref().is_some_and(|player| player.task.is_finished() || player.session.is_invalid())
+                    && let Some(player) = native.take()
+                {
+                    player.close().await;
+                    let _ = events.send(Event::Disconnected);
+                    let _ = events.send(Event::Error("Spotify audio disconnected. Press e in Settings to reconnect.".into()));
                 }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => {
-                    socket = None;
-                    let _ = events.send(Event::Notice("Reconnecting Spotify audio…".into()));
-                }
-            }
-        } else {
-            thread::sleep(Duration::from_millis(100));
+            },
         }
     }
-}
-
-fn connect(config: &Config) -> Result<WebSocket<TcpStream>> {
-    let host: IpAddr = fs::read_to_string(config.data_dir.join("ws.addr"))?
-        .trim()
-        .parse()?;
-    ensure!(
-        host.is_loopback(),
-        "The audio engine must use a loopback address"
-    );
-    let port: u16 = fs::read_to_string(config.data_dir.join("ws.port"))?
-        .trim()
-        .parse()?;
-    let addr = SocketAddr::new(host, port);
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-    let settings =
-        tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(2_000_000));
-    let (ws, _) =
-        tungstenite::client::client_with_config(format!("ws://{addr}"), stream, Some(settings))?;
-    Ok(ws)
-}
-
-fn start_engine(config: &Config) -> Result<Child> {
-    if let Ok(pid) = fs::read_to_string(config.data_dir.join("soloist.pid"))
-        && let Ok(pid) = pid.trim().parse::<u32>()
-        && fs::read_link(format!("/proc/{pid}/exe"))
-            .is_ok_and(|p| p.file_name().is_some_and(|n| n == "soloist"))
-    {
-        anyhow::bail!(
-            "Soloist is already running without a reachable control connection. Close the old `pulso spotify start` terminal and retry in Settings"
-        );
+    if let Some(task) = connecting {
+        task.abort();
     }
-    fs::create_dir_all(&config.cache_dir)?;
-    fs::create_dir_all(&config.data_dir)?;
-    let mut options = fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let log = options.open(config.cache_dir.join("player-engine.log"))?;
-    Command::new(&config.soloist_bin)
-        .args([
-            "--device-name",
-            "Pulso",
-            "--ws",
-            "127.0.0.1:0",
-            "--cache-size",
-            "256",
-        ])
-        .arg("--data-dir")
-        .arg(&config.data_dir)
-        .arg("--cache-dir")
-        .arg(&config.cache_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .context("Install Spotify Soloist 1.4+ to enable audio playback")
-}
-
-fn save_key(config: &Config, key: &str) -> Result<()> {
-    ensure!(
-        !key.is_empty() && !key.chars().any(char::is_whitespace),
-        "Enter a valid Soloist API key"
-    );
-    fs::create_dir_all(&config.data_dir)?;
-    let mut child = Command::new(&config.soloist_bin)
-        .arg("setup-api-key")
-        .arg("--data-dir")
-        .arg(&config.data_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child
-        .stdin
-        .take()
-        .context("Could not open the key setup input")?;
-    input.write_all(key.as_bytes())?;
-    input.write_all(b"\n")?;
-    drop(input);
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "Soloist could not save the key; check your installation"
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn websocket_worker_receives_state_and_dispatches_controls() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        fs::write(dir.path().join("ws.addr"), "127.0.0.1").unwrap();
-        fs::write(dir.path().join("ws.port"), port.to_string()).unwrap();
-        let (seen_tx, seen_rx) = mpsc::channel();
-        let server = thread::spawn(move || {
-            let start = Instant::now();
-            let stream = loop {
-                if let Ok((stream, _)) = listener.accept() {
-                    break stream;
-                }
-                assert!(start.elapsed() < Duration::from_secs(3));
-                thread::sleep(Duration::from_millis(10));
-            };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut socket = tungstenite::accept(stream).unwrap();
-            socket
-                .send(Message::Text(
-                    json!({"type":"auth_state","logged_in":true,"is_active":true})
-                        .to_string()
-                        .into(),
-                ))
-                .unwrap();
-            for _ in 0..3 {
-                let message = socket.read().unwrap().into_text().unwrap();
-                let value: Value = serde_json::from_str(&message).unwrap();
-                if value["command"] == "pause" {
-                    seen_tx.send(()).unwrap();
-                    return;
-                }
-            }
-            panic!("pause command was not dispatched");
-        });
-        let player = Player::spawn(Config {
-            soloist_bin: dir.path().join("missing"),
-            data_dir: dir.path().to_owned(),
-            cache_dir: dir.path().join("cache"),
-        });
-        let start = Instant::now();
-        loop {
-            assert!(start.elapsed() < Duration::from_secs(3));
-            if let Ok(Event::Message(v)) = player.rx.recv_timeout(Duration::from_millis(200))
-                && v["type"] == "auth_state"
-            {
-                break;
-            }
-        }
-        player.command("pause", json!({}));
-        seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        drop(player);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn owned_audio_child_is_reaped_on_exit() {
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let pid = child.id();
-        drop(Engine(child));
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    if let Some(player) = native {
+        player.close().await;
     }
 }

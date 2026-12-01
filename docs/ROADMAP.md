@@ -11,21 +11,21 @@ track implementation separately from real-account validation; they are not dates
 - [x] Search tracks, albums, artists, and playlists through the official API.
 - [x] Browse liked songs, playlists, collections, recent plays, and paginated results.
 - [x] Live queue, play/pause, skip, seek, volume, shuffle, repeat, and enqueue controls.
-- [x] Start/stop the local audio helper within the application's lifetime.
-- [x] Hidden Soloist key entry and in-app catalog sign-in using PKCE.
+- [x] Own the native audio session within the application's lifetime.
+- [x] Catalog and native audio sign-in using PKCE.
 - [x] Separate render, catalog, and audio work; reject stale catalog responses.
 - [x] Private token storage, token refresh, origin validation, and rate-limit handling.
 - [x] Preserve shell utilities for scripting.
-- [ ] Complete catalog sign-in with the maintainer's account.
-- [ ] Verify real search, liked songs, playlist contents, and pagination.
-- [ ] Pair the audio engine and verify audible playback entirely from the TUI.
+- [x] Verify catalog sign-in and real track search with the maintainer's account.
+- [ ] Verify liked songs, playlist contents, and pagination.
+- [ ] Authorize native audio and verify audible playback from the TUI.
 
 **Exit:** one terminal is enough for normal browsing and playback after initial
-Spotify account authorization and first-time engine pairing.
+Spotify catalog and audio authorization.
 
 ## M1 — Reliability and polish
 
-- [ ] Verify network loss, token revocation, expired engine builds, and reconnect behavior.
+- [ ] Verify network loss, token revocation, audio session expiry, and reconnect behavior.
 - [ ] Verify session restoration after clean quit and restart with real playback.
 - [ ] Check every control against actual playback, including queued/context transitions.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
@@ -33,7 +33,7 @@ Spotify account authorization and first-time engine pairing.
 - [ ] Better catalog artwork display when terminal capabilities permit it.
 - [ ] Refine narrow-terminal layouts, accessibility, and focus visibility.
 - [ ] Measure full-stack RSS, CPU, startup time, and cache growth.
-- [ ] Verify lossless source telemetry if the official engine makes it available.
+- [ ] Investigate lossless playback that can start directly from the terminal.
 
 ## M2 — Local files
 
@@ -56,7 +56,7 @@ integration is not a supported player.
 ## M4 — Distribution
 
 - [ ] Reproducible Linux release archives and checksums.
-- [ ] Simple updates with Soloist kept outside Pulso's artifacts.
+- [ ] Simple updates for the native player.
 - [ ] Installation packages, shell completions, and manual page.
 - [ ] Test other platforms before advertising support.
 
@@ -64,5 +64,4 @@ integration is not a supported player.
 
 No graphical/web UI, cloud playback service, required background daemon, shared
 credentials, bundled Soloist binary, or unsupported quality claims. Initial
-Spotify authorization still uses Spotify's website; initial audio pairing uses
-its Connect device picker. Everyday use belongs inside Pulso's terminal screen.
+Spotify authorization starts in the terminal and completes on Spotify's website. Everyday use belongs inside Pulso's terminal screen.

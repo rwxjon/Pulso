@@ -1,34 +1,18 @@
 # Spotify setup
 
-## Two credentials, two purposes
+## Catalog and audio permissions
 
-Pulso uses the official Soloist engine for audio and Spotify's Web API for search
-and personal library data. The audio key you already saved remains valid.
+Pulso uses the Spotify Web API for search and library, and embeds librespot
+for Premium audio playback. Both permissions use browser authorization.
 
-| Credential | Purpose | Where to enter it |
-| --- | --- | --- |
-| Soloist API key | Official playback engine | Settings (6), then Shift+K |
-| Web API Client ID | Catalog OAuth application identity | Enter on the sign-in prompt, or Ctrl+L |
-| User authorization | Search and personal library access | Approve access in the browser on the same computer |
+| Permission | How to authorize |
+| --- | --- |
+| Search and library | Press Ctrl+L and confirm your Spotify developer app's public Client ID |
+| Audio | Select a track and press Enter, or open Settings (6) and press e |
 
-Never enter a Client Secret; PKCE does not need one.
-
-## Install the audio engine
-
-Download Soloist 1.4+ directly from Spotify's
-[official downloads](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
-and put it on PATH, or set `PULSO_SOLOIST_BIN`. Do not copy its binary into this
-repository or Pulso release archives. Linux needs PipeWire or PulseAudio.
-
-Run `pulso`. The application manages the engine itself. In Settings, save your
-Soloist API key if you have not already done so. For the first audio connection,
-select **Pulso** in Spotify's device picker on the same local network. Pairing is
-an upstream requirement separate from the catalog OAuth sign-in.
-
-Normal use needs no second terminal. Quitting stops the engine Pulso started.
-If you deliberately attach to an externally started engine, Pulso leaves it alone.
-If an old `pulso spotify start` command is running, stop it before using the
-integrated player for the normal managed-engine lifecycle.
+Catalog authorization uses your Spotify developer app. Audio authorization
+uses librespot's playback OAuth client and its own loopback return address,
+`http://127.0.0.1:5588/login`.
 
 ## Connect search and your library
 
@@ -70,43 +54,30 @@ play a track or open a collection. Use `a` to enqueue a selected track. Press `?
 for the complete control list. Playlist-item access can return 403 for playlists
 you do not own or collaborate on under Spotify's current API rules.
 
-Enable Lossless for the Pulso Connect device in Spotify's quality settings where
-available. The engine supports up to 24-bit/44.1 kHz with Premium. Pulso does not
-currently verify the delivered stream's format. Audio-server PCM format and a
-selected quality preference do not prove source quality or the final output path.
-
-A suitable wired output/DAC is needed when verifying the complete signal path.
-Do not treat a lossless source as proof that a Bluetooth connection is lossless.
+The native engine requests 320 kbps lossy playback on Spotify Premium and
+uses the system default PulseAudio or PipeWire-Pulse output. The account and
+Spotify determine whether a stream is available.
 
 ## Local files and troubleshooting
 
-State defaults to `~/.local/share/pulso/spotify`; cache defaults to
-`~/.cache/pulso/spotify`, with XDG/environment/CLI overrides supported. The public
-Client ID is in `web-client.json`; OAuth tokens are in private `web-token.json`.
-Soloist owns its own audio credentials. Do not publish these directories.
-
-Audio messages are kept in `player-engine.log` in the cache directory. This is
-local diagnostic data and may contain account or track metadata. The player
-shows concise errors without overwriting the terminal interface.
+State defaults to `~/.local/share/pulso/spotify`. The catalog Client ID and
+tokens use `web-client.json` and `web-token.json`; the reusable audio session
+lives in the private `native` directory. The audio cache defaults to
+`~/.cache/pulso/spotify/native`.
 
 | Symptom | Action |
 | --- | --- |
-| No engine | Install Soloist 1.4+, then Settings → e to retry. |
-| Audio not paired | Select Pulso once in Spotify's device picker. |
-| Search requires account | Ctrl+L and complete catalog authorization. |
-| Invalid redirect | Check the exact URI, including port and path, in app settings. |
-| Port 8898 is in use before the browser opens | Close the other sign-in attempt or free the port, then retry with Ctrl+L. |
+| Search requires authorization | Press Ctrl+L to authorize the catalog. |
+| Playback requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
+| Audio connection failed | Open Settings (6) and press e to retry. |
+| Spotify cannot load tracks | Check Spotify Premium status and [librespot's playback compatibility notice](https://github.com/librespot-org/librespot#readme). |
+| Playback starts silently | Check the default sound output and the PulseAudio or PipeWire-Pulse session. |
+| Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for audio. |
 | Playlist 403 | Try a playlist you own or collaborate on. |
-| Rate limit | Wait for the displayed Retry-After period. |
-| Engine expired | Update Soloist from Spotify, then reopen Pulso. |
-
-Soloist builds currently expire 90 days after their build date. Keep the same
-state directory when updating. Pulso never installs an autostart service.
 
 ## Official references
 
-- [Soloist getting started](https://developer.spotify.com/documentation/soloist/tutorials/getting-started)
-- [Soloist local API](https://developer.spotify.com/documentation/soloist/reference/websocket-api)
+- [librespot](https://github.com/librespot-org/librespot)
 - [Web API PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
 - [Playlist items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)
