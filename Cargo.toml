@@ -1,0 +1,33 @@
+[package]
+name = "pulso"
+version = "0.2.0"
+edition = "2024"
+description = "A lightweight terminal music player, starting with Spotify"
+license = "MIT"
+repository = "https://github.com/rwxjon/Pulso"
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+tungstenite = "0.28"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+url = "2"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
