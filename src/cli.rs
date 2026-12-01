@@ -34,6 +34,10 @@ pub struct Cli {
     #[arg(long, global = true, env = "PULSO_SPOTIFY_CLIENT_ID")]
     pub client_id: Option<String>,
 
+    /// Open the local-file browser at a directory.
+    #[arg(long, global = true, env = "PULSO_MUSIC_DIR")]
+    pub music_dir: Option<PathBuf>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

@@ -64,10 +64,27 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         head[0],
     );
     let audio_hint = audio_hint(app);
+    let local = app.local_active || (app.nav == LOCAL_NAV && app.playback.item.uri.is_empty());
+    let source = if local {
+        if app.local_format.is_empty() {
+            "LOCAL · FLAC"
+        } else {
+            app.local_format.as_str()
+        }
+    } else {
+        "SPOTIFY · NATIVE AUDIO"
+    };
+    let status = if app.audio_error.is_some() {
+        "◌ Audio needs attention"
+    } else if local && app.playback.buffering {
+        "◌ Opening file"
+    } else {
+        audio_hint.map_or("● Audio ready", |(status, _)| status)
+    };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from("SPOTIFY · NATIVE AUDIO").fg(GREEN).bold(),
-            Line::from(audio_hint.map_or("● Audio ready", |(status, _)| status)).fg(MUTED),
+            Line::from(source).fg(GREEN).bold(),
+            Line::from(status).fg(MUTED),
         ])
         .alignment(Alignment::Right),
         head[2],
@@ -79,7 +96,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     draw_content(frame, app, body[1]);
     draw_player(frame, app, rows[2], audio_hint);
     let message = if app.loading {
-        "Loading Spotify…"
+        if app.nav == LOCAL_NAV {
+            "Reading folder…"
+        } else {
+            "Loading Spotify…"
+        }
     } else {
         &app.message
     };
@@ -87,12 +108,23 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         vec![
             Span::styled(" Ctrl+L ", Style::default().bg(ACTIVE).fg(GREEN).bold()),
             Span::raw(" set up Spotify   "),
-            Span::styled("Tab", Style::default().fg(GREEN)),
-            Span::raw(" navigate   "),
+            Span::styled("7", Style::default().fg(GREEN)),
+            Span::raw(" local files   "),
             Span::styled("?", Style::default().fg(GREEN)),
             Span::raw(" help   "),
             Span::styled("q", Style::default().fg(GREEN)),
             Span::raw(" quit"),
+        ]
+    } else if app.nav == LOCAL_NAV {
+        vec![
+            Span::styled("Enter", Style::default().fg(GREEN)),
+            Span::raw(" open/play  "),
+            Span::styled("Ctrl+O", Style::default().fg(GREEN)),
+            Span::raw(" folder  "),
+            Span::styled("Space", Style::default().fg(GREEN)),
+            Span::raw(" play/pause  "),
+            Span::styled("?", Style::default().fg(GREEN)),
+            Span::raw(" help"),
         ]
     } else {
         vec![
@@ -125,7 +157,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(panel(" YOUR SPACE "), area);
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
-    let rows = Layout::vertical([Constraint::Min(12), Constraint::Length(5)]).split(inner);
+    let footer = if inner.height >= 12 { 5 } else { 0 };
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(footer)]).split(inner);
     let items = NAV
         .iter()
         .enumerate()
@@ -141,17 +174,26 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             })
         })
         .collect::<Vec<_>>();
-    let spaced = items
-        .into_iter()
-        .flat_map(|item| [item, ListItem::new("")])
-        .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(Some(if app.sidebar_focus {
-        app.nav_cursor * 2
+    let stride = if usize::from(rows[0].height) >= NAV.len() * 2 - 1 {
+        2
     } else {
-        app.nav * 2
+        1
+    };
+    let items = if stride == 2 {
+        items
+            .into_iter()
+            .flat_map(|item| [item, ListItem::new("")])
+            .collect()
+    } else {
+        items
+    };
+    let mut state = ListState::default().with_selected(Some(if app.sidebar_focus {
+        app.nav_cursor * stride
+    } else {
+        app.nav * stride
     }));
     frame.render_stateful_widget(
-        List::new(spaced).highlight_style(
+        List::new(items).highlight_style(
             Style::default()
                 .bg(ACTIVE)
                 .fg(GREEN)
@@ -174,7 +216,9 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         ]),
         rows[1],
     );
-    app.sidebar_rect = inner;
+    app.sidebar_rect = rows[0];
+    app.sidebar_stride = stride;
+    app.sidebar_offset = state.offset();
 }
 
 fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -188,11 +232,13 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let parts = Layout::vertical([
         Constraint::Length(3),
-        Constraint::Length(2),
+        Constraint::Length(if app.nav == LOCAL_NAV { 1 } else { 2 }),
         Constraint::Min(0),
     ])
     .split(area);
-    let prompt = if app.search_edit {
+    let prompt = if app.nav == LOCAL_NAV {
+        format!(" {}", catalog::clean(&app.local_folder.to_string_lossy()))
+    } else if app.search_edit {
         format!(" / {}▏", app.search.text)
     } else if app.search.text.is_empty() {
         " / Search songs, albums, artists…".into()
@@ -203,7 +249,12 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(prompt)
             .style(Style::default().fg(if app.search_edit { TEXT } else { MUTED }))
             .block(
-                panel(" DISCOVER ").border_style(Style::default().fg(if app.search_edit {
+                panel(if app.nav == LOCAL_NAV {
+                    " FOLDER "
+                } else {
+                    " DISCOVER "
+                })
+                .border_style(Style::default().fg(if app.search_edit {
                     GREEN
                 } else {
                     BORDER
@@ -211,7 +262,12 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         parts[0],
     );
-    if app.nav == 0 {
+    if app.nav == LOCAL_NAV {
+        frame.render_widget(
+            Paragraph::new(" Backspace  Parent directory").fg(MUTED),
+            parts[1],
+        );
+    } else if app.nav == 0 {
         let tabs = TYPES
             .iter()
             .enumerate()
@@ -244,11 +300,14 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
         let (title, lines) = if app.loading {
             (
                 "Loading",
-                vec![
-                    "Fetching your music…",
-                    "You can keep using playback controls.",
-                ],
+                vec![if app.nav == LOCAL_NAV {
+                    "Reading this folder…"
+                } else {
+                    "Fetching your music…"
+                }],
             )
+        } else if app.nav == LOCAL_NAV {
+            ("No FLAC files here", vec!["Ctrl+O opens another folder."])
         } else if app.nav == 0 && app.search.text.is_empty() {
             (
                 "Find your next repeat",
@@ -294,11 +353,13 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let show_album = area.width >= 90;
     let rows = app.content.items.iter().enumerate().map(|(i, item)| {
-        let current = item.uri == app.playback.item.uri;
+        let current = !item.uri.is_empty() && item.uri == app.playback.item.uri;
         let kind = match item.kind.as_str() {
             "album" => "ALB",
             "artist" => "ART",
             "playlist" => "LIST",
+            "directory" => "DIR",
+            "local" => "FLAC",
             _ => "",
         };
         let mut cells = vec![
@@ -415,8 +476,10 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
-    if app.playback.logged_in {
+    if app.local_active || app.playback.logged_in {
         None
+    } else if app.nav == LOCAL_NAV {
+        Some(("Local playback", "Choose a FLAC file and press Enter."))
     } else if !app.signed_in {
         Some((
             "Sign in to play",
@@ -442,10 +505,16 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
         .map(|message| ("Audio needs attention", message))
         .or(audio_hint)
         .or_else(|| {
-            app.playback.item.uri.is_empty().then_some((
-                "Ready to play",
-                "Select a track and press Enter to play it here.",
-            ))
+            app.playback.item.uri.is_empty().then_some(
+                if app.local_active && app.playback.buffering {
+                    ("Opening FLAC", "Starting the local audio output.")
+                } else {
+                    (
+                        "Ready to play",
+                        "Select a track and press Enter to play it here.",
+                    )
+                },
+            )
         })
     {
         frame.render_widget(
@@ -532,6 +601,8 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
         "◌  BUFFERING"
     } else if app.playback.playing {
         "Ⅱ  PLAYING"
+    } else if app.playback.ended {
+        "■  FINISHED"
     } else {
         "▶  PAUSED"
     };
@@ -540,12 +611,16 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
             Line::from("⏮     ▷ / Ⅱ     ⏭").fg(TEXT),
             Line::from(state).fg(GREEN),
             Line::from(format!("Volume {}%  − / +", app.playback.volume)).fg(MUTED),
-            Line::from(format!(
-                "Shuffle {} · Repeat {}",
-                if app.playback.shuffle { "on" } else { "off" },
-                app.playback.repeat
-            ))
-            .fg(MUTED),
+            if app.local_active {
+                Line::from("p  Restart track").fg(MUTED)
+            } else {
+                Line::from(format!(
+                    "Shuffle {} · Repeat {}",
+                    if app.playback.shuffle { "on" } else { "off" },
+                    app.playback.repeat
+                ))
+                .fg(MUTED)
+            },
         ])
         .alignment(Alignment::Right),
         cols[2],
@@ -571,7 +646,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
             " KEYBOARD ",
             vec![
                 "NAVIGATION",
-                "  /  Search      1–6  Views      Tab  Sidebar / results",
+                "  /  Search      1–7  Views      Tab  Sidebar / results",
                 "  ↑↓ or j/k  Select      Enter  Open / play",
                 "  Backspace  Back      PageDown  More results",
                 "  [ / ]  Search category      a  Add track to queue",
@@ -647,6 +722,16 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
                 "Paste a Spotify track, album, or playlist link / URI.",
                 "",
                 "SPOTIFY LINK",
+            ],
+            Some(input),
+            false,
+        ),
+        Modal::Folder(input) => (
+            " OPEN LOCAL FOLDER ",
+            vec![
+                "Type or paste a folder path, then press Enter.",
+                "",
+                "FOLDER PATH",
             ],
             Some(input),
             false,

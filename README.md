@@ -3,8 +3,8 @@
 🎵 Your music. Your terminal.
 
 Pulso is a full-screen music player written in Rust. Open `pulso` and stay in one
-terminal: search, browse your library, manage the queue, and control playback.
-Spotify is the first provider; other audio sources are planned.
+terminal. Search Spotify, browse your library, manage the queue, or play local
+FLAC files.
 
 ## Open the player
 
@@ -27,10 +27,21 @@ the audio output inside the terminal process.
   the next queued track with `n`.
 - **Now playing:** title, artist, album, elapsed time, progress, volume, shuffle, and repeat.
 - **Settings:** connect the catalog, authorize playback, and retry audio.
+- **Local files:** browse folders and play mono or stereo FLAC with its embedded tags.
 - **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.
 
 Network requests and audio events are processed outside the drawing loop. Pulso
 redraws on changes and updates progress at two frames per second while playing.
+
+## Play local FLAC
+
+Press **7** for Local files. Open a folder with **Ctrl+O** and press **Enter**
+on a FLAC file to play it. **Space** pauses or resumes, **← / →** seek, and
+**− / +** adjust volume. Press **Backspace** to open the parent folder.
+
+Open the browser directly with `pulso --music-dir ~/Music`, or set
+`PULSO_MUSIC_DIR`. Local playback uses the default audio output and works
+with the Spotify account disconnected.
 
 ## Spotify setup
 
@@ -58,7 +69,7 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | Key | Action |
 | --- | --- |
 | `/` | Focus search; Enter submits, Esc cancels |
-| `1`–`6` | Search, liked songs, playlists, queue, recent, settings |
+| `1`–`7` | Search, liked songs, playlists, queue, recent, settings, local files |
 | `Tab` | Switch sidebar / results |
 | `↑` / `↓`, `j` / `k` | Move selection |
 | `Enter` | Start sign-in at the setup prompt, open a collection, or play a track |
@@ -73,7 +84,7 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | `s` / `r` | Shuffle / cycle repeat mode |
 | `a` | Add selected track to queue |
 | `Ctrl+L` | Connect or reconnect catalog account |
-| `Ctrl+O` | Open a Spotify link or URI |
+| `Ctrl+O` | Open a folder in Local files, or a Spotify link in other views |
 | `Ctrl+R` | Reload the current catalog view |
 | `?` | Help |
 | `q` / `Ctrl+C` | Quit |
@@ -82,6 +93,10 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 
 Native playback requests Spotify's 320 kbps quality setting. Actual availability
 depends on Spotify and the account. This engine plays lossy streams.
+
+Local FLAC is decoded at its source sample rate and sent as 32-bit integer PCM.
+The header shows the file's sample rate and bit depth. System mixing, volume,
+and audio hardware determine the final output.
 
 ## Configuration and development
 
