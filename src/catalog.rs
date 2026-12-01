@@ -1,0 +1,562 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::{Rng, distributions::Alphanumeric};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/callback";
+const SCOPES: &str =
+    "user-library-read playlist-read-private playlist-read-collaborative user-read-recently-played";
+
+#[derive(Clone, Debug, Default)]
+pub struct MediaItem {
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub kind: String,
+    pub duration_ms: u64,
+}
+
+impl MediaItem {
+    pub fn from_api(value: &Value) -> Option<Self> {
+        if value.is_null() {
+            return None;
+        }
+        if let Some(inner) = value.get("track").or_else(|| value.get("item")) {
+            return Self::from_api(inner);
+        }
+        let uri = value.get("uri")?.as_str()?.to_owned();
+        let kind = uri.split(':').nth(1)?.to_owned();
+        if !matches!(
+            kind.as_str(),
+            "track" | "episode" | "album" | "playlist" | "artist"
+        ) {
+            return None;
+        }
+        let artist = value["artists"]
+            .as_array()
+            .map(|artists| {
+                artists
+                    .iter()
+                    .filter_map(|a| a["name"].as_str())
+                    .map(clean)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| {
+                value["owner"]["display_name"]
+                    .as_str()
+                    .map(clean)
+                    .unwrap_or_default()
+            });
+        Some(Self {
+            uri,
+            title: text(value, "name"),
+            artist,
+            album: text(&value["album"], "name"),
+            kind,
+            duration_ms: value["duration_ms"].as_u64().unwrap_or(0),
+        })
+    }
+
+    pub fn from_engine(value: &Value) -> Self {
+        let d = &value["decorations"];
+        Self {
+            uri: text(value, "uri"),
+            title: text(&d["identity"], "name"),
+            artist: d["creators"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|v| text(&v["entity"]["decorations"]["identity"], "name"))
+                        .filter(|v| !v.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default(),
+            album: text(&d["parent"]["entity"]["decorations"]["identity"], "name"),
+            kind: text(value, "entity_type"),
+            duration_ms: d["playback"]["duration_ms"].as_u64().unwrap_or(0),
+        }
+    }
+
+    pub fn browse_url(&self) -> Option<String> {
+        let id = self.uri.rsplit(':').next()?;
+        if id.len() != 22 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        match self.kind.as_str() {
+            "album" => Some(format!(
+                "https://api.spotify.com/v1/albums/{id}/tracks?limit=50"
+            )),
+            "playlist" => Some(format!(
+                "https://api.spotify.com/v1/playlists/{id}/items?limit=50"
+            )),
+            "artist" => Some(format!(
+                "https://api.spotify.com/v1/artists/{id}/albums?limit=50"
+            )),
+            _ => None,
+        }
+    }
+}
+
+pub struct Page {
+    pub items: Vec<MediaItem>,
+    pub next: Option<String>,
+}
+
+pub fn clean(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().map(clean).unwrap_or_default()
+}
+
+pub fn search_url(query: &str, kind: &str) -> Result<String> {
+    ensure!(
+        matches!(kind, "track" | "album" | "artist" | "playlist"),
+        "Unsupported search type"
+    );
+    let mut url = Url::parse("https://api.spotify.com/v1/search")?;
+    url.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("type", kind)
+        .append_pair("limit", "10");
+    Ok(url.into())
+}
+
+pub fn parse_page(value: &Value) -> Page {
+    let page = ["tracks", "albums", "artists", "playlists"]
+        .iter()
+        .find_map(|key| value.get(key).filter(|v| v["items"].is_array()))
+        .unwrap_or(value);
+    Page {
+        items: page["items"]
+            .as_array()
+            .map(|items| items.iter().filter_map(MediaItem::from_api).collect())
+            .unwrap_or_default(),
+        next: page["next"].as_str().map(str::to_owned),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Token {
+    client_id: String,
+    access_token: String,
+    refresh_token: String,
+    expires_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ClientSettings {
+    client_id: String,
+}
+
+pub struct AuthFlow {
+    client_id: String,
+    verifier: String,
+    state: String,
+    pub url: String,
+}
+
+impl AuthFlow {
+    pub fn new(client_id: &str) -> Result<Self> {
+        ensure!(
+            client_id.len() == 32 && client_id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Client ID must be the 32-character ID from your Spotify app"
+        );
+        let random = |len| {
+            rand::thread_rng()
+                .sample_iter(&Alphanumeric)
+                .take(len)
+                .map(char::from)
+                .collect::<String>()
+        };
+        let verifier = random(64);
+        let state = random(32);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut url = Url::parse("https://accounts.spotify.com/authorize")?;
+        url.query_pairs_mut()
+            .append_pair("client_id", client_id)
+            .append_pair("response_type", "code")
+            .append_pair("redirect_uri", REDIRECT_URI)
+            .append_pair("scope", SCOPES)
+            .append_pair("state", &state)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("code_challenge", &challenge);
+        Ok(Self {
+            client_id: client_id.to_owned(),
+            verifier,
+            state,
+            url: url.into(),
+        })
+    }
+
+    fn code(&self, callback: &str) -> Result<String> {
+        let url = Url::parse(callback.trim())
+            .context("Paste the full callback URL from the browser address bar")?;
+        let base = Url::parse(REDIRECT_URI)?;
+        ensure!(
+            url.scheme() == base.scheme()
+                && url.host_str() == base.host_str()
+                && url.port() == base.port()
+                && url.path() == base.path(),
+            "The callback URL does not match the registered redirect URI"
+        );
+        let pairs = url.query_pairs().collect::<Vec<_>>();
+        let state = pairs
+            .iter()
+            .filter(|(k, _)| k == "state")
+            .collect::<Vec<_>>();
+        ensure!(
+            state.len() == 1 && state[0].1 == self.state,
+            "OAuth state does not match; start sign-in again"
+        );
+        if pairs.iter().any(|(k, _)| k == "error") {
+            bail!("Spotify authorization was declined; sign in again when ready");
+        }
+        let codes = pairs
+            .iter()
+            .filter(|(k, _)| k == "code")
+            .collect::<Vec<_>>();
+        ensure!(
+            codes.len() == 1 && !codes[0].1.is_empty(),
+            "The callback URL has no authorization code"
+        );
+        Ok(codes[0].1.to_string())
+    }
+}
+
+pub struct Catalog {
+    agent: ureq::Agent,
+    state_dir: PathBuf,
+    token: Option<Token>,
+    pub client_id: String,
+    pending: Option<AuthFlow>,
+    retry_after: u64,
+}
+
+impl Catalog {
+    pub fn new(state_dir: PathBuf, client_id: Option<String>) -> Self {
+        let settings = fs::read(state_dir.join("web-client.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ClientSettings>(&b).ok());
+        let token = fs::read(state_dir.join("web-token.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Token>(&b).ok());
+        let client_id = client_id
+            .or_else(|| settings.map(|s| s.client_id))
+            .or_else(|| token.as_ref().map(|t| t.client_id.clone()))
+            .unwrap_or_default();
+        let token = token.filter(|t| t.client_id == client_id);
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .into();
+        Self {
+            agent,
+            state_dir,
+            token,
+            client_id,
+            pending: None,
+            retry_after: 0,
+        }
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub fn begin_auth(&mut self, client_id: String) -> Result<String> {
+        let flow = AuthFlow::new(client_id.trim())?;
+        private_json(
+            &self.state_dir.join("web-client.json"),
+            &ClientSettings {
+                client_id: flow.client_id.clone(),
+            },
+        )?;
+        self.client_id = flow.client_id.clone();
+        let url = flow.url.clone();
+        self.pending = Some(flow);
+        Ok(url)
+    }
+
+    pub fn complete_auth(&mut self, callback: &str) -> Result<()> {
+        let flow = self
+            .pending
+            .as_ref()
+            .context("Start sign-in again before pasting a callback")?;
+        let code = flow.code(callback)?;
+        let value = self.token_request(&[
+            ("client_id", &flow.client_id),
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", REDIRECT_URI),
+            ("code_verifier", &flow.verifier),
+        ])?;
+        let token = parse_token(&value, &flow.client_id, None)?;
+        private_json(&self.state_dir.join("web-token.json"), &token)?;
+        self.token = Some(token);
+        self.pending = None;
+        Ok(())
+    }
+
+    pub fn fetch(&mut self, url: &str) -> Result<Page> {
+        validate_api_url(url)?;
+        ensure!(
+            epoch() >= self.retry_after,
+            "Spotify rate limit: wait {} seconds before retrying",
+            self.retry_after.saturating_sub(epoch())
+        );
+        self.refresh(false)?;
+        for attempt in 0..2 {
+            let token = self.token.as_ref().context(
+                "Connect your Spotify account to search and browse your library (Ctrl+L)",
+            )?;
+            let mut response = self
+                .agent
+                .get(url)
+                .header("Authorization", format!("Bearer {}", token.access_token))
+                .call()
+                .context("Could not reach Spotify; check your connection")?;
+            let status = response.status().as_u16();
+            if status == 401 && attempt == 0 {
+                self.refresh(true)?;
+                continue;
+            }
+            if status == 429 {
+                let wait = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(30)
+                    .max(1);
+                self.retry_after = epoch().saturating_add(wait);
+                bail!("Spotify rate limit: wait {wait} seconds before retrying");
+            }
+            ensure!(
+                status != 403,
+                "Spotify denied access. Check this app's allowed users and scopes. Playlist contents are limited to playlists you own or collaborate on"
+            );
+            ensure!(
+                status != 401,
+                "Spotify session expired; reconnect with Ctrl+L"
+            );
+            ensure!(
+                (200..300).contains(&status),
+                "Spotify API returned HTTP {status}"
+            );
+            let value: Value = response
+                .body_mut()
+                .read_json()
+                .context("Spotify returned an invalid response")?;
+            return Ok(parse_page(&value));
+        }
+        bail!("Spotify authentication failed; reconnect with Ctrl+L")
+    }
+
+    fn refresh(&mut self, force: bool) -> Result<()> {
+        let old = self
+            .token
+            .as_ref()
+            .context("Connect Spotify to search and browse your library (Ctrl+L)")?;
+        if !force && old.expires_at > epoch().saturating_add(60) {
+            return Ok(());
+        }
+        let value = self.token_request(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &old.refresh_token),
+            ("client_id", &old.client_id),
+        ])?;
+        let token = parse_token(&value, &old.client_id, Some(&old.refresh_token))?;
+        private_json(&self.state_dir.join("web-token.json"), &token)?;
+        self.token = Some(token);
+        Ok(())
+    }
+
+    fn token_request(&self, form: &[(&str, &str)]) -> Result<Value> {
+        let mut response = self
+            .agent
+            .post("https://accounts.spotify.com/api/token")
+            .send_form(form.iter().copied())
+            .context("Could not reach Spotify sign-in")?;
+        let status = response.status().as_u16();
+        ensure!(
+            (200..300).contains(&status),
+            "Spotify sign-in returned HTTP {status}; check the Client ID and exact redirect URI, then sign in again"
+        );
+        response
+            .body_mut()
+            .read_json()
+            .context("Spotify returned an invalid authentication response")
+    }
+}
+
+fn parse_token(value: &Value, client_id: &str, old_refresh: Option<&str>) -> Result<Token> {
+    let access_token = value["access_token"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .context("Spotify did not return an access token")?
+        .to_owned();
+    let refresh_token = value["refresh_token"]
+        .as_str()
+        .or(old_refresh)
+        .filter(|v| !v.is_empty())
+        .context("Spotify did not return a refresh token")?
+        .to_owned();
+    Ok(Token {
+        client_id: client_id.to_owned(),
+        access_token,
+        refresh_token,
+        expires_at: epoch().saturating_add(value["expires_in"].as_u64().unwrap_or(3600)),
+    })
+}
+
+fn validate_api_url(url: &str) -> Result<()> {
+    let url = Url::parse(url)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str() == Some("api.spotify.com")
+            && url.port_or_known_default() == Some(443)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path().starts_with("/v1/"),
+        "Refusing an unexpected catalog URL"
+    );
+    Ok(())
+}
+
+fn epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn private_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().context("Missing configuration directory")?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(parent)?;
+    let temporary = parent.join(format!(".pulso-{}.tmp", rand::thread_rng().r#gen::<u64>()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| -> Result<()> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(&serde_json::to_vec(value)?)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_callback_requires_exact_origin_state_and_single_code() {
+        let flow = AuthFlow::new("0123456789abcdef0123456789abcdef").unwrap();
+        assert!(
+            flow.code(&format!("{REDIRECT_URI}?code=ok&state={}", flow.state))
+                .is_ok()
+        );
+        assert!(
+            flow.code(&format!(
+                "http://evil.example/callback?code=ok&state={}",
+                flow.state
+            ))
+            .is_err()
+        );
+        assert!(
+            flow.code(&format!("{REDIRECT_URI}?code=ok&state=wrong"))
+                .is_err()
+        );
+        assert!(
+            flow.code(&format!(
+                "{REDIRECT_URI}?code=a&code=b&state={}",
+                flow.state
+            ))
+            .is_err()
+        );
+        let url = Url::parse(&flow.url).unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "code_challenge" && v == challenge)
+        );
+    }
+
+    #[test]
+    fn catalog_never_sends_bearer_tokens_to_other_origins() {
+        assert!(validate_api_url("https://api.spotify.com/v1/me/tracks").is_ok());
+        for url in [
+            "http://api.spotify.com/v1/me",
+            "https://evil.example/v1/me",
+            "https://api.spotify.com:444/v1/me",
+            "https://user@api.spotify.com/v1/me",
+        ] {
+            assert!(validate_api_url(url).is_err());
+        }
+    }
+
+    #[test]
+    fn pages_accept_wrapped_tracks_and_skip_nulls() {
+        let value = serde_json::json!({"items":[null,{"track":{"uri":"spotify:track:example","name":"Song","artists":[{"name":"Artist"}],"duration_ms":123}}],"next":null});
+        let page = parse_page(&value);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].artist, "Artist");
+        assert_eq!(page.items[0].duration_ms, 123);
+    }
+
+    #[test]
+    fn refreshed_tokens_retain_the_refresh_token_if_not_rotated() {
+        let token = parse_token(
+            &serde_json::json!({"access_token":"fake","expires_in":3600}),
+            "id",
+            Some("refresh-only-test"),
+        )
+        .unwrap();
+        assert_eq!(token.refresh_token, "refresh-only-test");
+    }
+
+    #[test]
+    fn credentials_are_saved_with_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token.json");
+        private_json(&path, &serde_json::json!({"fake":"test-only"})).unwrap();
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
