@@ -8,7 +8,7 @@ Premium audio playback. Those connections are set up separately.
 | Permission | How to authorize |
 | --- | --- |
 | Search and library | Press Ctrl+L and confirm your Spotify developer app's public Client ID |
-| Audio | Select Pulso once from the Spotify app's device picker |
+| Audio | Select Pulso once from the Spotify mobile app's device picker |
 
 ## Connect search and your library
 
@@ -51,9 +51,13 @@ write access to your library.
 2. If you have not saved the Soloist API key, open **Settings (6)** and press
    **Shift+K**. The input is masked. Pulso also reuses a key saved with
    `pulso spotify setup`.
-3. Keep Pulso open and select **Pulso** in the official Spotify app's device
-   picker. Use a device on the same local network. Soloist saves the session
-   for subsequent launches.
+3. Keep Pulso open and use the Spotify mobile app on the same Wi-Fi network.
+   Start a song, open **Connect to a device**, and select **Pulso**. Soloist
+   saves the session for subsequent launches.
+
+The Spotify web player can use Spotify Connect devices that already have a
+session. Use the mobile app for the first pairing. On iOS, allow Spotify
+access to the local network if prompted.
 
 Search with `/` and press **Enter** to submit. Press **Enter** on any track to
 play it, or **Ctrl+Enter** on an album or playlist to start the full collection.
@@ -85,7 +89,8 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Symptom | Action |
 | --- | --- |
 | Search requires authorization | Press Ctrl+L to authorize the catalog. |
-| Soloist is waiting for pairing | Keep Pulso open and select Pulso in the Spotify app on the same network. |
+| Pulso does not appear in the web player's Connect menu | Pair first from the Spotify mobile app on the same Wi-Fi. |
+| Pulso does not appear in the mobile app | Keep Pulso open, check both devices are on the same network, and allow local-network access for Spotify on iOS. |
 | Soloist needs a key | Open Settings (6) and press Shift+K. |
 | Librespot requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
 | Audio connection failed | Open Settings (6) and press e to retry. |
@@ -100,6 +105,7 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 
 - [librespot](https://github.com/librespot-org/librespot)
 - [Soloist authentication](https://developer.spotify.com/documentation/soloist/concepts/authentication)
+- [Spotify Connect troubleshooting](https://support.spotify.com/es/article/spotify-connect/)
 - [Web API PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
 - [Playlist items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)

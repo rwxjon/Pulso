@@ -483,7 +483,7 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         })
         .fg(TEXT),
         Line::from(if soloist {
-            "  First use · select Pulso in the Spotify app"
+            "  First use · select Pulso in the Spotify mobile app"
         } else {
             "  Configured maximum bitrate · 320 kbps"
         })
@@ -511,7 +511,7 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
         if app.playback.connected {
             Some((
                 "Pair Pulso with Spotify",
-                "Open Spotify on the same network and choose Pulso under Connect to a device.",
+                "Use the Spotify mobile app on the same Wi-Fi. Under Connect, choose Pulso.",
             ))
         } else {
             Some((
