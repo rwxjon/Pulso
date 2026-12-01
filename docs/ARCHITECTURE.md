@@ -17,7 +17,9 @@ flowchart LR
     Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
     Player --> Engine[librespot]
+    Player --> FLAC[Symphonia FLAC decoder]
     Engine --> Audio[PulseAudio / PipeWire-Pulse]
+    FLAC --> Audio
 ```
 
 One Cargo package contains the UI, data models, workers, and provider code.
@@ -37,14 +39,16 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Native audio session, command dispatch, playback events, reconnect, and cleanup. |
+| `local.rs` | FLAC folder browsing, metadata, decoding, and PulseAudio output. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
 | `config.rs` | Explicit options, environment, and XDG paths. |
 | `provider.rs`, `providers/spotify.rs` | Existing provider-neutral shell actions and Spotify command translation. |
 | `doctor.rs` | Read-only prerequisite and audio-session checks. |
 
-The interactive player currently targets Spotify directly. A second audio
-provider should extract the proven catalog/player boundaries into shared
-interfaces; do not advertise a generic provider implementation before it exists.
+Spotify and local FLAC share terminal navigation, playback controls, and status
+feedback. Folder reads run on the catalog worker. The audio worker routes
+commands to the selected source and stops the previous source when switching.
+Local decoding and output run on a blocking task outside the terminal loop.
 
 ## Audio lifecycle
 

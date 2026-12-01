@@ -3,6 +3,7 @@ use view::draw;
 
 use std::{
     io::{self, IsTerminal},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -27,6 +28,7 @@ use serde_json::{Value, json};
 use crate::{
     catalog::{self, AuthFlow, BrowserSignIn, Catalog, MediaItem, Page},
     config::Config,
+    local,
     player::{self, Player},
 };
 
@@ -39,13 +41,15 @@ const GREEN: Color = Color::Rgb(130, 231, 186);
 const PURPLE: Color = Color::Rgb(190, 169, 250);
 const RED: Color = Color::Rgb(246, 139, 151);
 const ACTIVE: Color = Color::Rgb(27, 51, 47);
-const NAV: [&str; 6] = [
+const LOCAL_NAV: usize = 6;
+const NAV: [&str; 7] = [
     "Search",
     "Liked songs",
     "Playlists",
     "Queue",
     "Recently played",
     "Settings",
+    "Local files",
 ];
 const TYPES: [(&str, &str); 4] = [
     ("Tracks", "track"),
@@ -57,13 +61,26 @@ const TYPES: [(&str, &str); 4] = [
 enum CatalogRequest {
     Fetch { id: u64, url: String, append: bool },
     CompleteAuth { flow: AuthFlow, callback: String },
+    ReadFolder { id: u64, path: PathBuf },
 }
 enum CatalogEvent {
-    Page { id: u64, page: Page, append: bool },
+    Page {
+        id: u64,
+        page: Page,
+        append: bool,
+    },
+    Folder {
+        id: u64,
+        path: PathBuf,
+        entries: Vec<local::Entry>,
+    },
     SignedIn,
     AudioAuthorized(String),
     AudioAuthError(String),
-    Error { id: Option<u64>, message: String },
+    Error {
+        id: Option<u64>,
+        message: String,
+    },
 }
 
 fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<CatalogEvent>) {
@@ -72,6 +89,14 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
     thread::spawn(move || {
         for request in requests {
             let (id, result) = match request {
+                CatalogRequest::ReadFolder { id, path } => (
+                    Some(id),
+                    local::read_folder(&path).map(|(path, entries)| CatalogEvent::Folder {
+                        id,
+                        path,
+                        entries,
+                    }),
+                ),
                 CatalogRequest::Fetch { id, url, append } => (
                     Some(id),
                     catalog
@@ -175,6 +200,7 @@ enum Modal {
     SignInError(String),
     AudioSignIn,
     Reference(Input),
+    Folder(Input),
 }
 
 struct Content {
@@ -207,6 +233,7 @@ struct Playback {
     item: MediaItem,
     playing: bool,
     buffering: bool,
+    ended: bool,
     position_ms: u64,
     received: Instant,
     volume: u64,
@@ -222,6 +249,7 @@ impl Default for Playback {
             item: MediaItem::default(),
             playing: false,
             buffering: false,
+            ended: false,
             position_ms: 0,
             received: Instant::now(),
             volume: 0,
@@ -240,9 +268,12 @@ impl Playback {
         } else {
             0
         };
-        self.position_ms
-            .saturating_add(elapsed)
-            .min(self.item.duration_ms)
+        let position = self.position_ms.saturating_add(elapsed);
+        if self.item.duration_ms == 0 {
+            position
+        } else {
+            position.min(self.item.duration_ms)
+        }
     }
     fn event(&mut self, value: &Value) {
         match value["type"].as_str().unwrap_or_default() {
@@ -294,6 +325,12 @@ struct App {
     streaming_authorized: bool,
     pending_play: Option<PlaySelection>,
     audio_error: Option<String>,
+    local_folder: PathBuf,
+    local_entries: Vec<local::Entry>,
+    local_active: bool,
+    local_id: u64,
+    local_volume: u64,
+    local_format: String,
     loading: bool,
     request_id: u64,
     message: String,
@@ -302,6 +339,8 @@ struct App {
     player: Player,
     list_rect: Rect,
     sidebar_rect: Rect,
+    sidebar_stride: usize,
+    sidebar_offset: usize,
     setup_button: Rect,
 }
 
@@ -330,6 +369,12 @@ impl App {
             streaming_authorized: false,
             pending_play: None,
             audio_error: None,
+            local_folder: default_music_folder(),
+            local_entries: Vec::new(),
+            local_active: false,
+            local_id: 0,
+            local_volume: 100,
+            local_format: String::new(),
             loading: false,
             request_id: 0,
             message: String::new(),
@@ -338,6 +383,8 @@ impl App {
             player,
             list_rect: Rect::default(),
             sidebar_rect: Rect::default(),
+            sidebar_stride: 1,
+            sidebar_offset: 0,
             setup_button: Rect::default(),
         }
     }
@@ -395,7 +442,58 @@ impl App {
                 "https://api.spotify.com/v1/me/player/recently-played?limit=50".into(),
                 false,
             ),
+            LOCAL_NAV => {
+                self.local_entries.clear();
+                self.read_folder(self.local_folder.clone());
+            }
             _ => {}
+        }
+    }
+    fn read_folder(&mut self, path: PathBuf) {
+        self.request_id += 1;
+        self.loading = true;
+        let _ = self.catalog_tx.send(CatalogRequest::ReadFolder {
+            id: self.request_id,
+            path,
+        });
+    }
+
+    fn open_local(&mut self) {
+        if self.loading {
+            return;
+        }
+        let Some(entry) = self.local_entries.get(self.content.selected) else {
+            return;
+        };
+        let path = entry.path.clone();
+        if entry.directory {
+            self.read_folder(path);
+            return;
+        }
+        self.local_active = true;
+        self.local_id += 1;
+        self.local_format.clear();
+        self.audio_error = None;
+        self.pending_play = None;
+        self.playback = Playback {
+            buffering: true,
+            volume: self.local_volume,
+            ..Playback::default()
+        };
+        self.queue.clear();
+        let _ = self.player.tx.send(player::Request::PlayLocal {
+            id: self.local_id,
+            path,
+            volume: self.local_volume,
+        });
+    }
+
+    fn use_spotify(&mut self) {
+        if self.local_active {
+            self.local_active = false;
+            self.local_format.clear();
+            self.playback = Playback::default();
+            let _ = self.player.tx.send(player::Request::UseSpotify);
         }
     }
     fn search(&mut self) {
@@ -489,6 +587,7 @@ impl App {
         self.content.items.get(self.content.selected).cloned()
     }
     fn play(&mut self, selection: PlaySelection) {
+        self.use_spotify();
         self.audio_error = None;
         if !self.playback.logged_in {
             self.pending_play = Some(selection);
@@ -510,6 +609,10 @@ impl App {
         self.notice(format!("Opening {}…", selection.item.title), false);
     }
     fn open(&mut self, force_play: bool) {
+        if self.nav == LOCAL_NAV {
+            self.open_local();
+            return;
+        }
         if let Some(item) = self.selected() {
             if self.nav == 3 && !force_play {
                 if self.content.selected == 0 {
@@ -566,7 +669,9 @@ impl App {
     }
     fn input(&mut self) -> Option<&mut Input> {
         match self.modal.as_mut() {
-            Some(Modal::Client(input) | Modal::Reference(input)) => Some(input),
+            Some(Modal::Client(input) | Modal::Reference(input) | Modal::Folder(input)) => {
+                Some(input)
+            }
             Some(Modal::Callback { input, .. }) => Some(input),
             _ if self.search_edit => Some(&mut self.search),
             _ => None,
@@ -613,6 +718,19 @@ impl App {
                     Some(Modal::AudioSignIn) => {
                         self.open_sign_in(BrowserSignIn::start_audio(), true)
                     }
+                    Some(Modal::Folder(input)) => {
+                        if !input.text.is_empty() {
+                            let path = input
+                                .text
+                                .strip_prefix("~/")
+                                .and_then(|path| {
+                                    std::env::var_os("HOME")
+                                        .map(|home| PathBuf::from(home).join(path))
+                                })
+                                .unwrap_or_else(|| PathBuf::from(input.text));
+                            self.read_folder(self.local_folder.join(path));
+                        }
+                    }
                     Some(Modal::Reference(input)) => {
                         match crate::providers::spotify::normalize_reference(
                             input.text.trim(),
@@ -655,24 +773,38 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => return true,
+            KeyCode::Char('o') if ctrl && self.nav == LOCAL_NAV => {
+                self.modal = Some(Modal::Folder(Input::default()))
+            }
             KeyCode::Char('o') if ctrl => self.modal = Some(Modal::Reference(Input::default())),
             KeyCode::Char('/') => {
                 self.nav = 0;
                 self.nav_cursor = 0;
                 self.sidebar_focus = false;
-                if self.signed_in { self.search_edit = true; } else { self.login(); }
+                if self.signed_in {
+                    self.search_edit = true;
+                } else {
+                    self.login();
+                }
             }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Tab | KeyCode::BackTab => self.sidebar_focus = !self.sidebar_focus,
-            KeyCode::Char(c @ '1'..='6') => self.navigate((c as u8 - b'1') as usize),
+            KeyCode::Char(c @ '1'..='7') => self.navigate((c as u8 - b'1') as usize),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Home => self.content.selected = 0,
             KeyCode::End => self.content.selected = self.content.items.len().saturating_sub(1),
             KeyCode::PageUp => self.move_selection(-10),
             KeyCode::PageDown => {
-                if self.content.selected + 10 >= self.content.items.len() && let Some(url) = self.content.next.clone() { if !self.loading { self.fetch(url, true); } }
-                else { self.move_selection(10); }
+                if self.content.selected + 10 >= self.content.items.len()
+                    && let Some(url) = self.content.next.clone()
+                {
+                    if !self.loading {
+                        self.fetch(url, true);
+                    }
+                } else {
+                    self.move_selection(10);
+                }
             }
             KeyCode::Enter if self.sidebar_focus => self.navigate(self.nav_cursor),
             KeyCode::Enter if self.needs_catalog_setup() => self.login(),
@@ -681,29 +813,86 @@ impl App {
                 self.pending_play = None;
                 self.notice("Pending playback cancelled.", false);
             }
-            KeyCode::Backspace | KeyCode::Esc => self.back(),
-            KeyCode::Char(' ') => self.player.command(if self.playback.playing {"pause"} else {"play"}, json!({})),
-            KeyCode::Char('n') => self.player.command("skip_next", json!({})),
-            KeyCode::Char('p') => self.player.command("skip_prev", json!({})),
-            KeyCode::Left => self.player.command("seek", json!({"position_ms":self.playback.position().saturating_sub(10000)})),
-            KeyCode::Right => self.player.command("seek", json!({"position_ms":self.playback.position().saturating_add(10000).min(self.playback.item.duration_ms)})),
-            KeyCode::Char('+') | KeyCode::Char('=') => self.player.command("set_volume", json!({"volume":(self.playback.volume+5).min(100)})),
-            KeyCode::Char('-') => self.player.command("set_volume", json!({"volume":self.playback.volume.saturating_sub(5)})),
-            KeyCode::Char('s') => self.player.command("set_shuffle", json!({"enabled":!self.playback.shuffle})),
-            KeyCode::Char('r') if !ctrl => {
-                let mode = match self.playback.repeat.as_str() { "off" => "context", "context" => "track", _ => "off" };
-                self.player.command("set_repeat_track", json!({"enabled":mode=="track"}));
-                self.player.command("set_repeat_context", json!({"enabled":mode=="context"}));
+            KeyCode::Backspace if self.nav == LOCAL_NAV => {
+                if let Some(parent) = self.local_folder.parent() {
+                    self.read_folder(parent.into());
+                }
             }
-            KeyCode::Char('r') if ctrl => { if let Some(url) = self.content.source.clone() { self.fetch(url, false); } }
-            KeyCode::Char('a') => { if let Some(item) = self.selected().filter(|i| i.kind == "track") { self.player.command("add_to_queue", json!({"uri":item.uri,"title":item.title,"duration_ms":item.duration_ms})); self.notice(format!("Adding {} to queue…", item.title), false); } }
+            KeyCode::Backspace | KeyCode::Esc => self.back(),
+            KeyCode::Char(' ') => self.player.command(
+                if self.playback.playing {
+                    "pause"
+                } else {
+                    "play"
+                },
+                json!({}),
+            ),
+            KeyCode::Char('n') if !self.local_active => self.player.command("skip_next", json!({})),
+            KeyCode::Char('p') if self.local_active => {
+                self.player.command("seek", json!({"position_ms":0}))
+            }
+            KeyCode::Char('p') => self.player.command("skip_prev", json!({})),
+            KeyCode::Left => self.player.command(
+                "seek",
+                json!({"position_ms":self.playback.position().saturating_sub(10000)}),
+            ),
+            KeyCode::Right => {
+                let position = self.playback.position().saturating_add(10000);
+                let end = self.playback.item.duration_ms;
+                self.player.command(
+                    "seek",
+                    json!({"position_ms": if end == 0 { position } else { position.min(end) }}),
+                );
+            }
+            KeyCode::Char('+') | KeyCode::Char('=') => self.player.command(
+                "set_volume",
+                json!({"volume":(self.playback.volume+5).min(100)}),
+            ),
+            KeyCode::Char('-') => self.player.command(
+                "set_volume",
+                json!({"volume":self.playback.volume.saturating_sub(5)}),
+            ),
+            KeyCode::Char('s') if !self.local_active => self
+                .player
+                .command("set_shuffle", json!({"enabled":!self.playback.shuffle})),
+            KeyCode::Char('r') if !ctrl && !self.local_active => {
+                let mode = match self.playback.repeat.as_str() {
+                    "off" => "context",
+                    "context" => "track",
+                    _ => "off",
+                };
+                self.player
+                    .command("set_repeat_track", json!({"enabled":mode=="track"}));
+                self.player
+                    .command("set_repeat_context", json!({"enabled":mode=="context"}));
+            }
+            KeyCode::Char('r') if ctrl && self.nav == LOCAL_NAV => {
+                self.read_folder(self.local_folder.clone())
+            }
+            KeyCode::Char('r') if ctrl => {
+                if let Some(url) = self.content.source.clone() {
+                    self.fetch(url, false);
+                }
+            }
+            KeyCode::Char('a') if !self.local_active => {
+                if let Some(item) = self.selected().filter(|i| i.kind == "track") {
+                    self.player.command(
+                        "add_to_queue",
+                        json!({"uri":item.uri,"title":item.title,"duration_ms":item.duration_ms}),
+                    );
+                    self.notice(format!("Adding {} to queue…", item.title), false);
+                }
+            }
             KeyCode::Char('[') | KeyCode::Char(']') if self.nav == 0 && self.signed_in => {
-                self.search_type = (self.search_type + if key.code == KeyCode::Char(']') {1} else {3}) % TYPES.len();
+                self.search_type = (self.search_type
+                    + if key.code == KeyCode::Char(']') { 1 } else { 3 })
+                    % TYPES.len();
                 self.search();
             }
             KeyCode::Char('e') if self.nav == 5 => {
                 self.audio_error = None;
                 if self.streaming_authorized {
+                    self.use_spotify();
                     let _ = self.player.tx.send(player::Request::Retry);
                     self.notice("Connecting Spotify audio…", false);
                 } else {
@@ -720,6 +909,54 @@ impl App {
     }
     fn catalog_event(&mut self, event: CatalogEvent) {
         match event {
+            CatalogEvent::Folder {
+                id,
+                path,
+                mut entries,
+            } if id == self.request_id => {
+                self.loading = false;
+                if let Some(parent) = path.parent() {
+                    entries.insert(
+                        0,
+                        local::Entry {
+                            path: parent.into(),
+                            directory: true,
+                        },
+                    );
+                }
+                self.content.items = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| MediaItem {
+                        uri: if entry.directory {
+                            String::new()
+                        } else {
+                            url::Url::from_file_path(&entry.path)
+                                .map(|url| url.into())
+                                .unwrap_or_default()
+                        },
+                        title: if index == 0 && path.parent().is_some() {
+                            "..".into()
+                        } else {
+                            entry.label()
+                        },
+                        kind: if entry.directory {
+                            "directory"
+                        } else {
+                            "local"
+                        }
+                        .into(),
+                        ..MediaItem::default()
+                    })
+                    .collect();
+                self.content.selected = 0;
+                self.local_folder = path;
+                self.local_entries = entries;
+                self.notice(
+                    "Enter opens folders or plays FLAC · Ctrl+O opens a path",
+                    false,
+                );
+            }
             CatalogEvent::Page { id, page, append } if id == self.request_id => {
                 self.loading = false;
                 if append {
@@ -753,6 +990,7 @@ impl App {
                 }
             }
             CatalogEvent::AudioAuthorized(token) => {
+                self.use_spotify();
                 self.modal = None;
                 self.audio_error = None;
                 self.notice("Connecting Spotify audio…", false);
@@ -779,6 +1017,37 @@ impl App {
     }
     fn player_event(&mut self, event: player::Event) {
         match event {
+            player::Event::Local { id, update } if self.local_active && id == self.local_id => {
+                match update {
+                    local::Update::State {
+                        track,
+                        playing,
+                        ended,
+                        position_ms,
+                        volume,
+                    } => {
+                        self.local_volume = volume;
+                        self.local_format = track.bit_depth.map_or_else(
+                            || format!("FLAC · {} Hz", track.sample_rate),
+                            |bits| format!("FLAC · {bits}-bit · {} Hz", track.sample_rate),
+                        );
+                        self.playback.item = track.item;
+                        self.playback.playing = playing;
+                        self.playback.ended = ended;
+                        self.playback.buffering = false;
+                        self.playback.position_ms = position_ms;
+                        self.playback.received = Instant::now();
+                        self.playback.volume = volume;
+                    }
+                    local::Update::Error(message) => {
+                        self.playback.playing = false;
+                        self.playback.buffering = false;
+                        self.audio_error = Some(message);
+                    }
+                }
+            }
+            player::Event::Local { .. } => {}
+            _ if self.local_active => {}
             player::Event::Message(value) => {
                 self.playback.event(&value);
                 if value["type"] == "auth_state" && self.playback.logged_in {
@@ -859,7 +1128,17 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
+fn default_music_folder() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| {
+            let music = home.join("Music");
+            if music.is_dir() { music } else { home }
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The interactive player needs a terminal. Run `pulso` in your terminal, or use `pulso --help` for shell commands"
@@ -869,7 +1148,7 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
     let signed_in = catalog.signed_in();
     let (catalog_tx, catalog_rx) = catalog_worker(catalog);
     let streaming_authorized = Player::has_credentials(&config);
-    let player = Player::spawn(config);
+    let player = Player::spawn(config, music_dir.is_none());
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     execute!(
@@ -882,6 +1161,10 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in);
     app.streaming_authorized = streaming_authorized;
+    if let Some(path) = music_dir {
+        app.local_folder = path;
+        app.navigate(LOCAL_NAV);
+    }
     let mut dirty = true;
     let mut last_draw = Instant::now();
     loop {
@@ -923,10 +1206,11 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
                             if app.needs_catalog_setup() && app.setup_button.contains(point) {
                                 app.login();
                             } else if app.sidebar_rect.contains(point) {
-                                let index =
-                                    mouse.row.saturating_sub(app.sidebar_rect.y) as usize / 2;
-                                if index < NAV.len() {
-                                    app.navigate(index);
+                                let row = usize::from(mouse.row - app.sidebar_rect.y)
+                                    + app.sidebar_offset;
+                                let view = row / app.sidebar_stride;
+                                if view < NAV.len() && row.is_multiple_of(app.sidebar_stride) {
+                                    app.navigate(view);
                                 }
                             } else if app.list_rect.contains(point) {
                                 let row = mouse.row.saturating_sub(app.list_rect.y + 3) as usize
@@ -1083,6 +1367,26 @@ mod tests {
         );
         app.back();
         assert!(app.content.collection.is_none());
+    }
+
+    #[test]
+    fn local_file_selection_works_without_a_spotify_account() {
+        let mut app = test_app();
+        app.navigate(LOCAL_NAV);
+        let folder = PathBuf::from("/music");
+        app.catalog_event(CatalogEvent::Folder {
+            id: app.request_id,
+            path: folder.clone(),
+            entries: vec![local::Entry {
+                path: folder.join("example.flac"),
+                directory: false,
+            }],
+        });
+        assert!(screen_text(&mut app, 80, 24).contains("Local files"));
+        app.content.selected = 1;
+        app.open(false);
+        assert!(app.local_active && app.playback.buffering);
+        assert!(app.modal.is_none());
     }
 
     #[test]

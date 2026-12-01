@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
+    path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::Duration,
@@ -24,11 +25,13 @@ use librespot_playback::{
 use serde_json::{Value, json};
 use tokio::{sync::mpsc as async_mpsc, task::JoinHandle as Task};
 
-use crate::{catalog, config::Config};
+use crate::{catalog, config::Config, local};
 
 pub enum Request {
     Command(Value),
     Connect(String),
+    PlayLocal { id: u64, path: PathBuf, volume: u64 },
+    UseSpotify,
     Retry,
     Shutdown,
 }
@@ -38,6 +41,7 @@ pub enum Event {
     Notice(String),
     Error(String),
     Disconnected,
+    Local { id: u64, update: local::Update },
 }
 
 pub struct Player {
@@ -62,7 +66,7 @@ impl Player {
         config.data_dir.join("native/credentials.json").is_file()
     }
 
-    pub fn spawn(config: Config) -> Self {
+    pub fn spawn(config: Config, start_spotify: bool) -> Self {
         let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
@@ -71,7 +75,7 @@ impl Player {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(worker(config, requests, events)),
+                Ok(runtime) => runtime.block_on(worker(config, start_spotify, requests, events)),
                 Err(_) => {
                     let _ = events.send(Event::Error(
                         "Could not start the native audio runtime".into(),
@@ -416,33 +420,62 @@ fn percent(volume: u16) -> u64 {
 
 async fn worker(
     config: Config,
+    start_spotify: bool,
     mut requests: async_mpsc::UnboundedReceiver<Request>,
     events: Sender<Event>,
 ) {
     let mut native: Option<NativePlayer> = None;
-    let mut connecting = Player::has_credentials(&config)
+    let mut local_file: Option<local::Handle> = None;
+    let mut local_id = 0;
+    let mut connecting = (start_spotify && Player::has_credentials(&config))
         .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
     loop {
         tokio::select! {
             request = requests.recv() => match request {
                 Some(Request::Shutdown) | None => break,
+                Some(Request::PlayLocal { id, path, volume }) => {
+                    if let Some(old) = connecting.take() { old.abort(); }
+                    if let Some(old) = native.take() { old.close().await; }
+                    if let Some(old) = local_file.take() { old.stop().await; }
+                    local_id = id;
+                    local_file = Some(local::Handle::start(path, volume));
+                }
+                Some(Request::UseSpotify) => {
+                    if let Some(old) = local_file.take() { old.stop().await; }
+                }
                 Some(Request::Connect(token)) => {
+                    if let Some(old) = local_file.take() { old.stop().await; }
                     if let Some(old) = connecting.take() { old.abort(); }
                     if let Some(old) = native.take() { old.close().await; }
                     connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), Some(token), events.clone())));
                 }
-                Some(Request::Retry) if connecting.is_none() && native.is_none() => {
+                Some(Request::Retry) if local_file.is_none() && connecting.is_none() && native.is_none() => {
                     connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
                 }
                 Some(Request::Retry) => {}
                 Some(Request::Command(input)) => {
-                    if let Some(player) = &mut native {
+                    if let Some(file) = &local_file {
+                        match input["command"].as_str().unwrap_or_default() {
+                            "play" => file.send(local::Control::Play),
+                            "pause" => file.send(local::Control::Pause),
+                            "seek" => file.send(local::Control::Seek(input["position_ms"].as_u64().unwrap_or(0))),
+                            "set_volume" => file.send(local::Control::Volume(input["volume"].as_u64().unwrap_or(100))),
+                            _ => {}
+                        }
+                    } else if let Some(player) = &mut native {
                         if let Err(error) = player.command(input, &events) {
                             let _ = events.send(Event::Error(error.to_string()));
                         }
                     } else if input["command"] != "get_queue" {
                         let _ = events.send(Event::Notice("Audio is offline. Open Settings (6) to connect.".into()));
                     }
+                }
+            },
+            update = async { local_file.as_mut().expect("guarded").rx.recv().await }, if local_file.is_some() => {
+                if let Some(update) = update {
+                    let _ = events.send(Event::Local { id: local_id, update });
+                } else {
+                    local_file = None;
                 }
             },
             result = async { connecting.as_mut().expect("guarded").await }, if connecting.is_some() => {
@@ -485,6 +518,9 @@ async fn worker(
     }
     if let Some(task) = connecting {
         task.abort();
+    }
+    if let Some(file) = local_file {
+        file.stop().await;
     }
     if let Some(player) = native {
         player.close().await;

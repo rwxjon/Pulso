@@ -54,10 +54,12 @@ Spotify catalog and audio authorization.
 
 ## M2 — Local files
 
-- [ ] Native local-file audio engine with FLAC and common lossy formats.
-- [ ] Directory/library scanning, metadata, gapless playback, and queue persistence.
+- [x] Browse folders and play mono or stereo FLAC with track tags.
+- [x] Select a local file or a Spotify track from the same terminal interface.
+- [ ] Add common lossy formats and multichannel FLAC.
+- [ ] Index a searchable library across multiple folders.
+- [ ] Add a local queue, gapless playback, and queue persistence.
 - [ ] Prove the shared catalog/playback boundaries with a second implementation.
-- [ ] Select the source from inside the same terminal interface.
 
 ## M3 — Additional streaming sources
 
