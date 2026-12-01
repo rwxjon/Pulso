@@ -3,6 +3,20 @@
 Pulso's primary product is a complete player inside the terminal. Checkboxes
 track implementation separately from real-account validation; they are not dates.
 
+## Next up
+
+1. Verify Spotify playback with a real Premium account. Select a track in Pulso,
+   authorize audio in the browser, and hear that track. Restart Pulso and play
+   another track using the saved session. Check pause, seek, skip, and volume.
+2. Verify continuous playback with a real album and a long playlist. Start at a
+   later track, add a song to the queue, then check that the collection resumes.
+3. Check retry and error messages with Spotify unreachable and with the default
+   audio output unavailable.
+4. Measure CPU, memory, and cache growth while signed in and playing. The first
+   signed-out Linux baseline at 80×24 was a 6.1 ms median to the setup screen and
+   9.0 MiB median RSS across five starts. No CPU ticks were recorded during one
+   five-second idle sample.
+
 ## M0 — Interactive player foundation
 
 - [x] Open the full-screen interface with `pulso`.
@@ -28,6 +42,9 @@ Spotify catalog and audio authorization.
 - [ ] Verify network loss, token revocation, audio session expiry, and reconnect behavior.
 - [ ] Verify session restoration after clean quit and restart with real playback.
 - [ ] Check every control against actual playback, including queued/context transitions.
+- [x] Send the album or playlist and selected track together to the playback engine.
+- [x] Use the engine's queue to insert tracks ahead of the remaining collection.
+- [x] Keep audio errors visible with retry or reauthorization instructions.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
 - [ ] Keyboard rebinding and persistent preferences.
 - [ ] Better catalog artwork display when terminal capabilities permit it.

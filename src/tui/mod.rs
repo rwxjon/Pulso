@@ -182,6 +182,7 @@ struct Content {
     items: Vec<MediaItem>,
     next: Option<String>,
     source: Option<String>,
+    collection: Option<String>,
     selected: usize,
 }
 impl Default for Content {
@@ -191,9 +192,15 @@ impl Default for Content {
             items: Vec::new(),
             next: None,
             source: None,
+            collection: None,
             selected: 0,
         }
     }
+}
+
+struct PlaySelection {
+    item: MediaItem,
+    collection: Option<String>,
 }
 
 struct Playback {
@@ -285,7 +292,8 @@ struct App {
     client_id: String,
     signed_in: bool,
     streaming_authorized: bool,
-    pending_play: Option<MediaItem>,
+    pending_play: Option<PlaySelection>,
+    audio_error: Option<String>,
     loading: bool,
     request_id: u64,
     message: String,
@@ -321,6 +329,7 @@ impl App {
             signed_in,
             streaming_authorized: false,
             pending_play: None,
+            audio_error: None,
             loading: false,
             request_id: 0,
             message: String::new(),
@@ -395,6 +404,8 @@ impl App {
         }
         self.nav = 0;
         self.nav_cursor = 0;
+        self.content.collection = None;
+        self.history.clear();
         self.content.title = format!("Results for “{}”", self.search.text.trim());
         match catalog::search_url(self.search.text.trim(), TYPES[self.search_type].1) {
             Ok(url) => self.fetch(url, false),
@@ -477,9 +488,10 @@ impl App {
     fn selected(&self) -> Option<MediaItem> {
         self.content.items.get(self.content.selected).cloned()
     }
-    fn play(&mut self, item: MediaItem) {
+    fn play(&mut self, selection: PlaySelection) {
+        self.audio_error = None;
         if !self.playback.logged_in {
-            self.pending_play = Some(item);
+            self.pending_play = Some(selection);
             if self.streaming_authorized {
                 let _ = self.player.tx.send(player::Request::Retry);
                 self.notice(
@@ -491,15 +503,32 @@ impl App {
             }
             return;
         }
-        self.player.command("play", json!({"uri":item.uri}));
-        self.notice(format!("Opening {}…", item.title), false);
+        self.player.command(
+            "play",
+            json!({"uri":selection.item.uri, "collection":selection.collection}),
+        );
+        self.notice(format!("Opening {}…", selection.item.title), false);
     }
     fn open(&mut self, force_play: bool) {
         if let Some(item) = self.selected() {
+            if self.nav == 3 && !force_play {
+                if self.content.selected == 0 {
+                    self.audio_error = None;
+                    self.player.command("skip_next", json!({}));
+                } else {
+                    self.notice(
+                        "Select the first track in the queue or press n to play it next.",
+                        false,
+                    );
+                }
+                return;
+            }
             if !force_play && let Some(url) = item.browse_url() {
                 let old = std::mem::replace(
                     &mut self.content,
                     Content {
+                        collection: matches!(item.kind.as_str(), "album" | "playlist")
+                            .then_some(item.uri),
                         title: item.title,
                         ..Content::default()
                     },
@@ -507,7 +536,10 @@ impl App {
                 self.history.push(old);
                 self.fetch(url, false);
             } else {
-                self.play(item);
+                let collection = matches!(item.kind.as_str(), "track" | "episode")
+                    .then(|| self.content.collection.clone())
+                    .flatten();
+                self.play(PlaySelection { item, collection });
             }
         }
     }
@@ -586,10 +618,13 @@ impl App {
                             input.text.trim(),
                             false,
                         ) {
-                            Ok(uri) => self.play(MediaItem {
-                                uri,
-                                title: "Spotify item".into(),
-                                ..MediaItem::default()
+                            Ok(uri) => self.play(PlaySelection {
+                                item: MediaItem {
+                                    uri,
+                                    title: "Spotify item".into(),
+                                    ..MediaItem::default()
+                                },
+                                collection: None,
                             }),
                             Err(error) => self.notice(error.to_string(), true),
                         }
@@ -667,6 +702,7 @@ impl App {
                 self.search();
             }
             KeyCode::Char('e') if self.nav == 5 => {
+                self.audio_error = None;
                 if self.streaming_authorized {
                     let _ = self.player.tx.send(player::Request::Retry);
                     self.notice("Connecting Spotify audio…", false);
@@ -674,7 +710,10 @@ impl App {
                     self.modal = Some(Modal::AudioSignIn);
                 }
             }
-            KeyCode::Char('A') if self.nav == 5 => self.modal = Some(Modal::AudioSignIn),
+            KeyCode::Char('A') if self.nav == 5 => {
+                self.audio_error = None;
+                self.modal = Some(Modal::AudioSignIn);
+            }
             _ => {}
         }
         false
@@ -715,11 +754,13 @@ impl App {
             }
             CatalogEvent::AudioAuthorized(token) => {
                 self.modal = None;
+                self.audio_error = None;
                 self.notice("Connecting Spotify audio…", false);
                 let _ = self.player.tx.send(player::Request::Connect(token));
             }
             CatalogEvent::AudioAuthError(message) => {
                 self.pending_play = None;
+                self.audio_error = Some(message.clone());
                 self.notice(message, true);
                 self.modal = Some(Modal::AudioSignIn);
             }
@@ -742,17 +783,32 @@ impl App {
                 self.playback.event(&value);
                 if value["type"] == "auth_state" && self.playback.logged_in {
                     self.streaming_authorized = true;
+                    self.audio_error = None;
                     if let Some(item) = self.pending_play.take() {
                         self.play(item);
                     }
                 }
                 if value["type"] == "queue_changed" {
+                    let known: std::collections::HashMap<_, _> = self
+                        .queue
+                        .iter()
+                        .chain(self.history.iter().flat_map(|view| &view.items))
+                        .chain(&self.content.items)
+                        .filter(|item| item.title != item.uri)
+                        .map(|item| (item.uri.as_str(), item))
+                        .collect();
                     self.queue = value["upcoming"]
                         .as_array()
                         .map(|items| {
                             items
                                 .iter()
-                                .map(|v| MediaItem::from_engine(&v["item"]))
+                                .map(|v| {
+                                    let item = MediaItem::from_engine(&v["item"]);
+                                    known
+                                        .get(item.uri.as_str())
+                                        .map(|track| (*track).clone())
+                                        .unwrap_or(item)
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -776,10 +832,14 @@ impl App {
                 }
                 self.notice(message, false);
             }
-            player::Event::Error(message) => self.notice(message, true),
+            player::Event::Error(message) => self.audio_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();
                 self.pending_play = None;
+                self.queue.clear();
+                if self.nav == 3 {
+                    self.content.items.clear();
+                }
             }
         }
     }
@@ -986,7 +1046,7 @@ mod tests {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         app.key(enter);
         assert!(matches!(app.modal, Some(Modal::AudioSignIn)));
-        assert_eq!(app.pending_play.as_ref().unwrap().title, "Test track");
+        assert_eq!(app.pending_play.as_ref().unwrap().item.title, "Test track");
         assert!(screen_text(&mut app, 72, 22).contains("CONNECT SPOTIFY AUDIO"));
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.pending_play.is_none());
@@ -998,6 +1058,72 @@ mod tests {
         assert!(app.streaming_authorized);
         assert!(app.pending_play.is_none());
         assert!(app.message.contains("Opening Test track"));
+    }
+
+    #[test]
+    fn opening_a_track_keeps_its_collection_through_audio_authorization() {
+        let mut app = test_app();
+        let album = "spotify:album:0123456789abcdefghijAB";
+        app.content.items.push(MediaItem {
+            uri: album.into(),
+            kind: "album".into(),
+            ..MediaItem::default()
+        });
+        app.open(false);
+        assert_eq!(app.content.collection.as_deref(), Some(album));
+        app.content.items.push(MediaItem {
+            uri: "spotify:track:0123456789abcdefghijCD".into(),
+            kind: "track".into(),
+            ..MediaItem::default()
+        });
+        app.open(false);
+        assert_eq!(
+            app.pending_play.as_ref().unwrap().collection.as_deref(),
+            Some(album)
+        );
+        app.back();
+        assert!(app.content.collection.is_none());
+    }
+
+    #[test]
+    fn catalog_notices_do_not_hide_audio_errors() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.player_event(player::Event::Error("Check your audio output.".into()));
+        app.notice("Catalog refreshed", false);
+        let screen = screen_text(&mut app, 72, 22);
+        assert!(screen.contains("Audio needs attention"));
+        assert!(screen.contains("Check your audio output."));
+    }
+
+    #[test]
+    fn queue_displays_engine_order_and_keeps_known_titles_after_navigation() {
+        let mut app = test_app();
+        let first = "spotify:track:0123456789abcdefghijAB";
+        let second = "spotify:track:0123456789abcdefghijCD";
+        app.content.items.push(MediaItem {
+            uri: second.into(),
+            title: "Known collection track".into(),
+            ..MediaItem::default()
+        });
+        let entry = |uri| {
+            json!({"item": {
+                "uri": uri, "entity_type": "track", "decorations": {"identity": {"name": uri}}
+            }})
+        };
+        app.player_event(player::Event::Message(json!({
+            "type": "queue_changed",
+            "upcoming": [entry(first), entry(second)],
+        })));
+        app.navigate(3);
+        assert_eq!(app.content.items[0].uri, first);
+        assert_eq!(app.content.items[1].title, "Known collection track");
+        app.player_event(player::Event::Message(json!({
+            "type": "queue_changed",
+            "upcoming": [entry(second)],
+        })));
+        assert_eq!(app.content.items.len(), 1);
+        assert_eq!(app.content.items[0].title, "Known collection track");
     }
 
     #[test]

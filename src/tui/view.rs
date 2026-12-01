@@ -437,15 +437,22 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
 
 fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&str, &str)>) {
     frame.render_widget(panel(" NOW PLAYING "), area);
-    if let Some((heading, hint)) = audio_hint.or_else(|| {
-        app.playback.item.uri.is_empty().then_some((
-            "Ready to play",
-            "Select a track and press Enter to play it here.",
-        ))
-    }) {
+    let problem = app.audio_error.as_deref();
+    if let Some((heading, hint)) = problem
+        .map(|message| ("Audio needs attention", message))
+        .or(audio_hint)
+        .or_else(|| {
+            app.playback.item.uri.is_empty().then_some((
+                "Ready to play",
+                "Select a track and press Enter to play it here.",
+            ))
+        })
+    {
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(heading).fg(GREEN).bold(),
+                Line::from(heading)
+                    .fg(if problem.is_some() { RED } else { GREEN })
+                    .bold(),
                 Line::from(hint).fg(TEXT),
             ])
             .wrap(Wrap { trim: true }),

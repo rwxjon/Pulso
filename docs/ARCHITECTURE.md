@@ -54,6 +54,12 @@ loads it via the local player handle. Pulso closes the audio session when it exi
 Player events drive the now-playing display and progress. Commands are handled
 asynchronously.
 
+The browsed album or playlist URI travels with a track selection. The engine
+loads the collection and receives the selected track as its starting point.
+Pulso uses the engine's queue commands and events to keep manual additions and
+collection playback in the same order. Cargo pins the librespot revision that
+exposes these APIs.
+
 Legacy Soloist shell commands run independently of the TUI and use the separately
 installed executable. Pulso keeps their files separate from the native session.
 

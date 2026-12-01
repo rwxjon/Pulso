@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::HashMap,
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
     sync::mpsc::{self, Receiver, Sender},
@@ -8,16 +8,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, Spirc};
+use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
     Session, SessionConfig, SpotifyUri, authentication::Credentials, cache::Cache,
 };
 use librespot_metadata::audio::UniqueFields;
 use librespot_playback::{
-    audio_backend,
+    audio_backend::{self, Sink, SinkResult},
     config::{AudioFormat, Bitrate, PlayerConfig},
+    convert::Converter,
+    decoder::AudioPacket,
     mixer::{Mixer, MixerConfig, softmixer::SoftMixer},
-    player::{Player as AudioPlayer, PlayerEvent},
+    player::{Player as AudioPlayer, PlayerEvent, QueueTrack},
 };
 use serde_json::{Value, json};
 use tokio::{sync::mpsc as async_mpsc, task::JoinHandle as Task};
@@ -105,17 +107,17 @@ struct NativePlayer {
     task: Task<()>,
     audio_events: async_mpsc::UnboundedReceiver<PlayerEvent>,
     state: Value,
-    queue: VecDeque<QueuedTrack>,
+    queue: Vec<QueueTrack>,
+    queued_metadata: HashMap<String, QueuedTrack>,
 }
 
 struct QueuedTrack {
-    uri: String,
     title: String,
     duration_ms: u64,
 }
 
 impl NativePlayer {
-    async fn connect(config: Config, token: Option<String>) -> Result<Self> {
+    async fn connect(config: Config, token: Option<String>, events: Sender<Event>) -> Result<Self> {
         let data = config.data_dir.join("native");
         let audio = config.cache_dir.join("native");
         DirBuilder::new()
@@ -145,7 +147,12 @@ impl NativePlayer {
             },
             session.clone(),
             mixer.get_soft_volume(),
-            move || backend(None, AudioFormat::S16),
+            move || {
+                Box::new(AudioOutput {
+                    sink: backend(None, AudioFormat::S16),
+                    events,
+                })
+            },
         );
         let audio_events = audio.get_player_event_channel();
         let result = tokio::time::timeout(
@@ -154,6 +161,7 @@ impl NativePlayer {
                 ConnectConfig {
                     name: "Pulso".into(),
                     initial_volume,
+                    emit_set_queue_events: true,
                     ..ConnectConfig::default()
                 },
                 session.clone(),
@@ -182,38 +190,15 @@ impl NativePlayer {
             task: tokio::spawn(task),
             audio_events,
             state: json!({"type":"playback_state","status":"stopped","volume":percent(initial_volume),"is_active":true}),
-            queue: VecDeque::new(),
+            queue: Vec::new(),
+            queued_metadata: HashMap::new(),
         })
     }
 
-    fn load(&self, uri: &str) -> Result<()> {
-        let uri = SpotifyUri::from_uri(uri)?;
-        let options = LoadRequestOptions {
-            start_playing: true,
-            ..Default::default()
-        };
-        let request = match uri {
-            SpotifyUri::Track { .. } | SpotifyUri::Episode { .. } => {
-                LoadRequest::from_tracks(vec![uri.to_uri()?], options)
-            }
-            SpotifyUri::Album { .. } | SpotifyUri::Playlist { .. } => {
-                LoadRequest::from_context_uri(uri.to_uri()?, options)
-            }
-            _ => anyhow::bail!("Select a track, album, playlist, or episode to play"),
-        };
+    fn load(&self, uri: &str, collection: Option<&str>) -> Result<()> {
+        let request = load_request(uri, collection)?;
         self.spirc.activate()?;
         self.spirc.load(request)?;
-        Ok(())
-    }
-
-    fn next(&mut self, events: &Sender<Event>) -> Result<()> {
-        if let Some(track) = self.queue.front() {
-            self.load(&track.uri)?;
-            self.queue.pop_front();
-            self.emit_queue(events);
-        } else {
-            self.spirc.next()?;
-        }
         Ok(())
     }
 
@@ -222,12 +207,13 @@ impl NativePlayer {
             .queue
             .iter()
             .map(|track| {
+                let info = self.queued_metadata.get(&track.uri);
                 json!({"item": {
                     "uri":track.uri,
-                    "entity_type":"track",
+                    "entity_type":track.uri.split(':').nth(1).unwrap_or_default(),
                     "decorations":{
-                        "identity":{"name":track.title},
-                        "playback":{"duration_ms":track.duration_ms}
+                        "identity":{"name":info.map_or(track.uri.as_str(), |info| &info.title)},
+                        "playback":{"duration_ms":info.map_or(0, |info| info.duration_ms)}
                     }
                 }})
             })
@@ -241,11 +227,11 @@ impl NativePlayer {
         let enabled = input["enabled"].as_bool().unwrap_or_default();
         match input["command"].as_str().unwrap_or_default() {
             "play" => match input["uri"].as_str() {
-                Some(uri) => self.load(uri)?,
+                Some(uri) => self.load(uri, input["collection"].as_str())?,
                 None => self.spirc.play()?,
             },
             "pause" => self.spirc.pause()?,
-            "skip_next" => self.next(events)?,
+            "skip_next" => self.spirc.next()?,
             "skip_prev" => self.spirc.prev()?,
             "seek" => self.spirc.set_position_ms(
                 input["position_ms"]
@@ -265,16 +251,20 @@ impl NativePlayer {
                 let uri = input["uri"]
                     .as_str()
                     .context("Select a Spotify track to queue")?;
+                let track = SpotifyUri::from_uri(uri)?;
                 ensure!(
-                    matches!(SpotifyUri::from_uri(uri)?, SpotifyUri::Track { .. }),
+                    matches!(track, SpotifyUri::Track { .. }),
                     "Select a Spotify track to queue"
                 );
-                self.queue.push_back(QueuedTrack {
-                    uri: uri.into(),
-                    title: input["title"].as_str().unwrap_or(uri).into(),
-                    duration_ms: input["duration_ms"].as_u64().unwrap_or_default(),
-                });
-                self.emit_queue(events);
+                self.spirc.activate()?;
+                self.spirc.add_to_queue(track)?;
+                self.queued_metadata.insert(
+                    uri.into(),
+                    QueuedTrack {
+                        title: input["title"].as_str().unwrap_or(uri).into(),
+                        duration_ms: input["duration_ms"].as_u64().unwrap_or_default(),
+                    },
+                );
             }
             "get_queue" => self.emit_queue(events),
             _ => anyhow::bail!("Unsupported audio command"),
@@ -324,14 +314,16 @@ impl NativePlayer {
             }
             PlayerEvent::Unavailable { .. } => {
                 self.position("stopped", 0);
-                let _ = events.send(Event::Error("Spotify could not load this track. Try another track and check your Premium account.".into()));
+                let _ = events.send(Event::Error(
+                    "This track is unavailable. Select it again to retry, or try another track."
+                        .into(),
+                ));
             }
-            PlayerEvent::EndOfTrack { .. }
-                if !self.queue.is_empty() && self.state["options"]["repeat"] != "track" =>
-            {
-                if let Err(error) = self.next(events) {
-                    let _ = events.send(Event::Error(error.to_string()));
-                }
+            PlayerEvent::SetQueue { next_tracks, .. } => {
+                self.queue = next_tracks;
+                self.queued_metadata
+                    .retain(|uri, _| self.queue.iter().any(|track| &track.uri == uri));
+                self.emit_queue(events);
                 return;
             }
             _ => return,
@@ -356,6 +348,68 @@ impl NativePlayer {
     }
 }
 
+struct AudioOutput {
+    sink: Box<dyn Sink>,
+    events: Sender<Event>,
+}
+
+impl AudioOutput {
+    fn report<T>(&self, result: SinkResult<T>) -> SinkResult<T> {
+        result.inspect_err(|_| {
+            let _ = self.events.send(Event::Error(
+                "Audio output failed. Check your default output and PulseAudio or PipeWire, then retry the track.".into(),
+            ));
+        })
+    }
+}
+
+impl Sink for AudioOutput {
+    fn start(&mut self) -> SinkResult<()> {
+        let result = self.sink.start();
+        self.report(result)
+    }
+
+    fn stop(&mut self) -> SinkResult<()> {
+        let result = self.sink.stop();
+        self.report(result)
+    }
+
+    fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
+        let result = self.sink.write(packet, converter);
+        self.report(result)
+    }
+}
+
+fn load_request(uri: &str, collection: Option<&str>) -> Result<LoadRequest> {
+    let uri = SpotifyUri::from_uri(uri)?;
+    let mut options = LoadRequestOptions {
+        start_playing: true,
+        ..Default::default()
+    };
+    match uri {
+        SpotifyUri::Track { .. } | SpotifyUri::Episode { .. } => {
+            if let Some(collection) = collection {
+                let collection = SpotifyUri::from_uri(collection)?;
+                ensure!(
+                    matches!(
+                        collection,
+                        SpotifyUri::Album { .. } | SpotifyUri::Playlist { .. }
+                    ),
+                    "Only an album or playlist can be used as a playback collection"
+                );
+                options.playing_track = Some(PlayingTrack::Uri(uri.to_uri()));
+                Ok(LoadRequest::from_context_uri(collection.to_uri(), options))
+            } else {
+                Ok(LoadRequest::from_tracks(vec![uri.to_uri()], options))
+            }
+        }
+        SpotifyUri::Album { .. } | SpotifyUri::Playlist { .. } => {
+            Ok(LoadRequest::from_context_uri(uri.to_uri(), options))
+        }
+        _ => anyhow::bail!("Select a track, album, playlist, or episode to play"),
+    }
+}
+
 fn percent(volume: u16) -> u64 {
     (u64::from(volume) * 100 + u64::from(u16::MAX) / 2) / u64::from(u16::MAX)
 }
@@ -367,7 +421,7 @@ async fn worker(
 ) {
     let mut native: Option<NativePlayer> = None;
     let mut connecting = Player::has_credentials(&config)
-        .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None)));
+        .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
     loop {
         tokio::select! {
             request = requests.recv() => match request {
@@ -375,10 +429,10 @@ async fn worker(
                 Some(Request::Connect(token)) => {
                     if let Some(old) = connecting.take() { old.abort(); }
                     if let Some(old) = native.take() { old.close().await; }
-                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), Some(token))));
+                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), Some(token), events.clone())));
                 }
                 Some(Request::Retry) if connecting.is_none() && native.is_none() => {
-                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), None)));
+                    connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
                 }
                 Some(Request::Retry) => {}
                 Some(Request::Command(input)) => {
@@ -434,5 +488,21 @@ async fn worker(
     }
     if let Some(player) = native {
         player.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_load_starts_on_the_selected_track() {
+        let track = "spotify:track:0123456789abcdefghijAB";
+        let playlist = "spotify:playlist:0123456789abcdefghijCD";
+        let request = load_request(track, Some(playlist)).unwrap();
+        assert!(request.start_playing);
+        assert!(matches!(&request.playing_track, Some(PlayingTrack::Uri(uri)) if uri == track));
+        assert!(load_request(track, None).unwrap().playing_track.is_none());
+        assert!(load_request(track, Some(track)).is_err());
     }
 }
