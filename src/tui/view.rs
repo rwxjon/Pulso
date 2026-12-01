@@ -629,11 +629,12 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
 
 fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
     let area = frame.area();
+    let help = matches!(modal, Modal::Help);
     let width = area.width.saturating_sub(6).min(88);
     let height = area
         .height
         .saturating_sub(4)
-        .min(if matches!(modal, Modal::Help) { 24 } else { 18 });
+        .min(if help { 24 } else { 18 });
     let rect = Rect::new(
         (area.width - width) / 2,
         (area.height - height) / 2,
@@ -738,7 +739,18 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
         ),
     };
     frame.render_widget(panel(title).border_style(Style::default().fg(PURPLE)), rect);
-    let inner = rect.inner(ratatui::layout::Margin::new(2, 1));
+    let mut inner = rect.inner(ratatui::layout::Margin::new(2, 1));
+    if help {
+        let [body, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+        frame.render_widget(
+            Line::from(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
+                .right_aligned()
+                .fg(PURPLE),
+            footer,
+        );
+        inner = body;
+    }
     let mut text = lines
         .into_iter()
         .map(|line| Line::from(line).fg(MUTED))

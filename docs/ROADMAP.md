@@ -34,6 +34,10 @@ track implementation separately from real-account validation; they are not dates
 - [ ] Verify liked songs, playlist contents, and pagination.
 - [ ] Authorize native audio and verify audible playback from the TUI.
 
+Spotify refused the audio key (`0 1`) during the maintainer's playback test.
+This matches [librespot's account compatibility issue](https://github.com/librespot-org/librespot/issues/1649)
+and blocks verification with that account.
+
 **Exit:** one terminal is enough for normal browsing and playback after initial
 Spotify catalog and audio authorization.
 
