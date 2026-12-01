@@ -17,7 +17,14 @@ pub fn run(cli: Cli) -> Result<()> {
         },
     };
     let command = match cli.command.unwrap_or(Command::Ui) {
-        Command::Ui => return crate::tui::run(provider.config, cli.client_id, cli.music_dir),
+        Command::Ui => {
+            return crate::tui::run(
+                provider.config,
+                cli.client_id,
+                cli.music_dir,
+                cli.spotify_engine,
+            );
+        }
         Command::Doctor => return doctor::run(&provider),
         Command::Providers => {
             let capabilities = provider.capabilities();

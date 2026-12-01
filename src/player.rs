@@ -1,4 +1,5 @@
 mod diagnostics;
+mod soloist;
 
 use std::{
     collections::HashMap,
@@ -27,11 +28,14 @@ use librespot_playback::{
 use serde_json::{Value, json};
 use tokio::{sync::mpsc as async_mpsc, task::JoinHandle as Task};
 
-use crate::{catalog, config::Config, local};
+use crate::{
+    catalog, cli::SpotifyEngine, config::Config, local, providers::spotify::SpotifyProvider,
+};
 
 pub enum Request {
     Command(Value),
     Connect(String),
+    StoreSoloistKey(String),
     PlayLocal { id: u64, path: PathBuf, volume: u64 },
     UseSpotify,
     Retry,
@@ -69,7 +73,7 @@ impl Player {
         config.data_dir.join("native/credentials.json").is_file()
     }
 
-    pub fn spawn(config: Config, start_spotify: bool) -> Self {
+    pub fn spawn(config: Config, engine: SpotifyEngine, start_spotify: bool) -> Self {
         diagnostics::install();
         let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();
@@ -79,7 +83,9 @@ impl Player {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(worker(config, start_spotify, requests, events)),
+                Ok(runtime) => {
+                    runtime.block_on(worker(config, engine, start_spotify, requests, events))
+                }
                 Err(_) => {
                     let _ = events.send(Event::Error(
                         "Could not start the native audio runtime".into(),
@@ -450,15 +456,19 @@ fn percent(volume: u16) -> u64 {
 
 async fn worker(
     config: Config,
+    engine: SpotifyEngine,
     start_spotify: bool,
     mut requests: async_mpsc::UnboundedReceiver<Request>,
     events: Sender<Event>,
 ) {
     let mut native: Option<NativePlayer> = None;
+    let mut soloist = (start_spotify && engine == SpotifyEngine::Soloist)
+        .then(|| soloist::Handle::spawn(config.clone()));
     let mut local_file: Option<local::Handle> = None;
     let mut local_id = 0;
-    let mut connecting = (start_spotify && Player::has_credentials(&config))
-        .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
+    let mut connecting =
+        (start_spotify && engine == SpotifyEngine::Librespot && Player::has_credentials(&config))
+            .then(|| tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
     loop {
         tokio::select! {
             request = requests.recv() => match request {
@@ -466,6 +476,7 @@ async fn worker(
                 Some(Request::PlayLocal { id, path, volume }) => {
                     if let Some(old) = connecting.take() { old.abort(); }
                     if let Some(old) = native.take() { old.close().await; }
+                    if let Some(old) = soloist.take() { old.stop().await; }
                     if let Some(old) = local_file.take() { old.stop().await; }
                     local_id = id;
                     local_file = Some(local::Handle::start(path, volume));
@@ -473,11 +484,28 @@ async fn worker(
                 Some(Request::UseSpotify) => {
                     if let Some(old) = local_file.take() { old.stop().await; }
                 }
-                Some(Request::Connect(token)) => {
+                Some(Request::Connect(token)) if engine == SpotifyEngine::Librespot => {
                     if let Some(old) = local_file.take() { old.stop().await; }
                     if let Some(old) = connecting.take() { old.abort(); }
                     if let Some(old) = native.take() { old.close().await; }
                     connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), Some(token), events.clone())));
+                }
+                Some(Request::Connect(_)) => {}
+                Some(Request::StoreSoloistKey(key)) if engine == SpotifyEngine::Soloist => {
+                    if let Some(old) = local_file.take() { old.stop().await; }
+                    if let Some(old) = soloist.take() { old.stop().await; }
+                    let provider = SpotifyProvider { config: config.clone() };
+                    match tokio::task::spawn_blocking(move || provider.store_key(&key, true)).await {
+                        Ok(Ok(())) => soloist = Some(soloist::Handle::spawn(config.clone())),
+                        Ok(Err(error)) => { let _ = events.send(Event::Error(format!("Could not save the Soloist API key: {error:#}"))); }
+                        Err(_) => { let _ = events.send(Event::Error("Could not run Soloist API key setup.".into())); }
+                    }
+                }
+                Some(Request::StoreSoloistKey(_)) => {}
+                Some(Request::Retry) if engine == SpotifyEngine::Soloist => {
+                    if local_file.is_none() && soloist.is_none() {
+                        soloist = Some(soloist::Handle::spawn(config.clone()));
+                    }
                 }
                 Some(Request::Retry) if local_file.is_none() && connecting.is_none() && native.is_none() => {
                     connecting = Some(tokio::spawn(NativePlayer::connect(config.clone(), None, events.clone())));
@@ -492,6 +520,8 @@ async fn worker(
                             "set_volume" => file.send(local::Control::Volume(input["volume"].as_u64().unwrap_or(100))),
                             _ => {}
                         }
+                    } else if let Some(player) = &soloist {
+                        player.command(input);
                     } else if let Some(player) = &mut native {
                         if let Err(error) = player.command(input, &events) {
                             let _ = events.send(Event::Error(error.to_string()));
@@ -499,6 +529,13 @@ async fn worker(
                     } else if input["command"] != "get_queue" {
                         let _ = events.send(Event::Notice("Audio is offline. Open Settings (6) to connect.".into()));
                     }
+                }
+            },
+            event = async { soloist.as_mut().expect("guarded").rx.recv().await }, if soloist.is_some() => {
+                if let Some(event) = event {
+                    let _ = events.send(event);
+                } else {
+                    soloist = None;
                 }
             },
             update = async { local_file.as_mut().expect("guarded").rx.recv().await }, if local_file.is_some() => {
@@ -551,6 +588,9 @@ async fn worker(
     }
     if let Some(file) = local_file {
         file.stop().await;
+    }
+    if let Some(player) = soloist {
+        player.stop().await;
     }
     if let Some(player) = native {
         player.close().await;
