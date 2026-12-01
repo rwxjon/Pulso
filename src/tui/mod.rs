@@ -1487,6 +1487,22 @@ mod tests {
     }
 
     #[test]
+    fn help_shows_the_package_version_below_shortcuts() {
+        let mut app = test_app();
+        app.key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        for (width, height) in [(72, 22), (100, 30)] {
+            let screen = screen_text(&mut app, width, height);
+            let close = screen
+                .find("Esc  Close / cancel")
+                .expect("visible shortcuts");
+            let version = screen
+                .find(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
+                .expect("visible version footer");
+            assert!(version > close);
+        }
+    }
+
+    #[test]
     fn playback_progress_is_bounded_by_track_duration() {
         let mut playback = Playback::default();
         playback.item.duration_ms = 1000;
