@@ -635,7 +635,7 @@ impl App {
             if self.spotify_engine == SpotifyEngine::Soloist {
                 if self.playback.connected {
                     self.notice(
-                        "Choose Pulso in the Spotify device picker to play this track.",
+                        "On the same Wi-Fi, choose Pulso under Connect in the Spotify mobile app.",
                         false,
                     );
                 } else {
@@ -1669,7 +1669,9 @@ mod tests {
             app.pending_play.as_ref().unwrap().item.uri,
             "spotify:track:example"
         );
-        assert!(screen_text(&mut app, 72, 22).contains("Pair Pulso with Spotify"));
+        let screen = screen_text(&mut app, 72, 22);
+        assert!(screen.contains("Pair Pulso with Spotify"));
+        assert!(screen.contains("Spotify mobile app"));
         app.player_event(player::Event::Message(
             json!({"type": "auth_state", "logged_in": true}),
         ));

@@ -51,8 +51,9 @@ with the Spotify account disconnected.
    your Spotify Web API application's public Client ID, approve access in the
    browser on the same computer, then return to Pulso.
 2. **Pair audio.** If prompted for a Soloist API key, open Settings (**6**) and
-   press **Shift+K**. While Pulso is open, select **Pulso** in the official
-   Spotify app's device picker. Pulso reuses the saved session on later launches.
+   press **Shift+K**. Keep Pulso open and use the Spotify mobile app on the same
+   Wi-Fi network. In the app's device picker, select **Pulso**. Pulso reuses
+   the saved session on later launches.
    Select a track in the terminal and press **Enter** to play it.
 
 Register this exact redirect URI in your Spotify application:
