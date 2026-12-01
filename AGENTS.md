@@ -6,7 +6,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before changing the product bo
 - Search, library navigation, queue, and playback controls belong inside that screen. Shell commands are secondary utilities.
 - Pulso owns the lifetime of the native audio session. Never require a second terminal or a background service for normal use.
 - Target Linux first. Do not claim support for another platform without checking it.
-- Legacy Soloist shell commands use a separately installed executable. Never vendor or redistribute it.
+- The default Spotify engine and Soloist shell commands use a separately installed executable. Never vendor or redistribute it.
 - Keep Spotify protocol and API details inside the catalog/player/provider modules, outside terminal drawing code.
 - Build on one Cargo package until a concrete need justifies a workspace split.
 - Keep the UI event loop separate from blocking network/audio work. Use the official catalog API for real search and library data.

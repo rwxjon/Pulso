@@ -39,17 +39,26 @@ impl SpotifyProvider {
     }
 
     pub fn setup(&self, key: &str) -> Result<()> {
+        self.store_key(key, false)
+    }
+
+    pub(crate) fn store_key(&self, key: &str, quiet: bool) -> Result<()> {
         ensure!(
             !key.is_empty() && !key.chars().any(char::is_whitespace),
             "API key must be a non-empty single value"
         );
         private_dir(&self.config.data_dir)?;
         // Soloist 1.4+ stores the key itself. Never place it in argv or Pulso logs.
-        let mut child = Command::new(&self.config.soloist_bin)
+        let mut command = Command::new(&self.config.soloist_bin);
+        command
             .arg("setup-api-key")
             .arg("--data-dir")
             .arg(&self.config.data_dir)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::piped());
+        if quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        let mut child = command
             .spawn()
             .context("Could not start Soloist 1.4+; install it and check --soloist-bin")?;
         let write_result = (|| -> Result<()> {
@@ -75,6 +84,18 @@ impl SpotifyProvider {
         cache_size_mb: u32,
         pair_only: bool,
     ) -> Result<()> {
+        let mut command = self.engine_command(name, audio_device, cache_size_mb, pair_only)?;
+        eprintln!("Starting Spotify Soloist as {name}. Stop with Ctrl+C.");
+        run_inherited(&mut command)
+    }
+
+    pub(crate) fn engine_command(
+        &self,
+        name: &str,
+        audio_device: Option<&str>,
+        cache_size_mb: u32,
+        pair_only: bool,
+    ) -> Result<Command> {
         ensure!(!name.trim().is_empty(), "Device name must not be empty");
         private_dir(&self.config.data_dir)?;
         private_dir(&self.config.cache_dir)?;
@@ -97,8 +118,7 @@ impl SpotifyProvider {
         if let Some(device) = audio_device {
             command.arg("--audio-device").arg(device);
         }
-        eprintln!("Starting Spotify Soloist as {name}. Stop with Ctrl+C.");
-        run_inherited(&mut command)
+        Ok(command)
     }
 }
 

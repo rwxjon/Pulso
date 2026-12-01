@@ -2069,12 +2069,13 @@ dependencies = [
 
 [[package]]
 name = "pulso"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
  "crossterm",
+ "libc",
  "libpulse-binding",
  "libpulse-simple-binding",
  "librespot-connect",
@@ -2091,6 +2092,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+ "tungstenite",
  "ureq",
  "url",
 ]

@@ -22,6 +22,16 @@ pub struct Cli {
     )]
     pub soloist_bin: PathBuf,
 
+    /// Spotify audio engine used by the terminal player.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "PULSO_SPOTIFY_ENGINE",
+        default_value_t
+    )]
+    pub spotify_engine: SpotifyEngine,
+
     /// Spotify state directory, including credentials (default: XDG data/pulso/spotify).
     #[arg(long, global = true, env = "PULSO_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
@@ -45,6 +55,13 @@ pub struct Cli {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ProviderId {
     Spotify,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum SpotifyEngine {
+    #[default]
+    Soloist,
+    Librespot,
 }
 
 #[derive(Debug, Subcommand)]

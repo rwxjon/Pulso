@@ -16,9 +16,11 @@ flowchart LR
     Catalog --> API[Spotify Web API · HTTPS / PKCE]
     Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
-    Player --> Engine[librespot]
+    Player -->|Loopback WebSocket| Soloist[Managed Soloist process]
+    Player --> Engine[Optional librespot]
     Player --> FLAC[Symphonia FLAC decoder]
     Engine --> Audio[PulseAudio / PipeWire-Pulse]
+    Soloist --> Audio
     FLAC --> Audio
 ```
 
@@ -38,7 +40,8 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/mod.rs` | Input modes, navigation, dialogs, request dispatch, and view state. |
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
-| `player.rs` | Native audio session, command dispatch, playback events, reconnect, and cleanup. |
+| `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
+| `player/soloist.rs` | Soloist child lifecycle, loopback WebSocket, device activation, and playback commands. |
 | `local.rs` | FLAC folder browsing, metadata, decoding, and PulseAudio output. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
 | `config.rs` | Explicit options, environment, and XDG paths. |
@@ -52,25 +55,27 @@ Local decoding and output run on a blocking task outside the terminal loop.
 
 ## Audio lifecycle
 
-The native engine restores its reusable Spotify credentials when available.
-The worker owns the session, player, mixer, and playback task. Selecting a track
-loads it via the local player handle. Pulso closes the audio session when it exits.
-Player events drive the now-playing display and progress. Commands are handled
-asynchronously.
+The default Spotify engine is the separately installed Soloist executable.
+The worker owns its child process and uses its loopback WebSocket. Soloist
+restores its saved Spotify session on launch. Pulso closes the child when it
+exits or switches to local audio. Player events drive the now-playing display
+and progress. Commands are handled asynchronously.
 
-The browsed album or playlist URI travels with a track selection. The engine
-loads the collection and receives the selected track as its starting point.
-Pulso uses the engine's queue commands and events to keep manual additions and
-collection playback in the same order. Cargo pins the librespot revision that
-exposes these APIs.
+Soloist accepts a single URI for each play request. Pressing Enter plays the
+selected track. Ctrl+Enter sends the collection URI and starts at the beginning.
+Both Spotify engines use their own queue commands and events.
 
-Legacy Soloist shell commands run independently of the TUI and use the separately
-installed executable. Pulso keeps their files separate from the native session.
+The optional embedded librespot engine owns its Spotify session, player, mixer,
+and playback task. It receives the browsed album or playlist URI together with
+the selected track and starts the collection at that track. Cargo pins the
+librespot revision exposing these APIs. Its session files are separate from
+Soloist's data.
 
 ## Catalog and account model
 
-The catalog uses the user's Spotify developer app with OAuth PKCE. Audio uses
-librespot's playback OAuth client. The audio callback is bound to
+The catalog uses the user's Spotify developer app with OAuth PKCE. Soloist
+pairs through the Spotify app's device picker and stores its own session.
+Librespot uses a separate playback OAuth client. Its callback is bound to
 `127.0.0.1:5588/login` and the catalog callback to `127.0.0.1:8898/callback`.
 
 `Ctrl+L` opens the account dialog. Before opening Spotify's authorization page,
@@ -106,7 +111,8 @@ resize message instead of constructing invalid rectangles.
 A capable engine is distinct from a selected preference, delivered stream, and
 final output signal. No verified-lossless indicator is shown without telemetry
 that proves the delivered stream. Do not infer input quality from PipeWire PCM
-format. The native engine requests 320 kbps lossy streams.
+format. Soloist supports lossless playback when Spotify provides it. Librespot
+requests 320 kbps lossy streams.
 
 Tests cover OAuth validation, private storage, API data parsing, stale responses,
 input modes, rendering sizes, process ownership, local protocol behavior, and
@@ -117,6 +123,7 @@ remain manual integration checks until completed with evidence.
 
 - [Ratatui](https://ratatui.rs/)
 - [librespot](https://github.com/librespot-org/librespot)
+- [Soloist WebSocket API](https://developer.spotify.com/documentation/soloist/reference/websocket-api)
 - [Spotify PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Search](https://developer.spotify.com/documentation/web-api/reference/search)
 - [Playlist items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)

@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A lightweight terminal music player, starting with Spotify"
 license = "MIT"
@@ -30,6 +30,8 @@ symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 log = "0.4"
+libc = "0.2"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 tempfile = "3"

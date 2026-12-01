@@ -15,9 +15,10 @@ pulso
 
 Linux is the initial target. Install the PulseAudio development package to build
 Pulso (`pulseaudio-libs-devel` on Fedora or `libpulse-dev` on Debian/Ubuntu).
-Playback uses Spotify Premium and a local PulseAudio or PipeWire-Pulse session.
-Pulso embeds [librespot](https://github.com/librespot-org/librespot) and opens
-the audio output inside the terminal process.
+Spotify playback uses Premium and defaults to
+[Spotify Soloist](https://developer.spotify.com/documentation/soloist). Install
+Soloist 1.4 or later separately. Pulso starts and stops it when needed.
+Local FLAC playback uses PulseAudio or PipeWire-Pulse.
 
 ## Inside Pulso
 
@@ -49,9 +50,10 @@ with the Spotify account disconnected.
    sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to begin. Confirm
    your Spotify Web API application's public Client ID, approve access in the
    browser on the same computer, then return to Pulso.
-2. **Authorize audio.** Select a track and press **Enter**. Approve the playback
-   permission in the browser and return to Pulso. Pulso uses the saved audio
-   session on future launches.
+2. **Pair audio.** If prompted for a Soloist API key, open Settings (**6**) and
+   press **Shift+K**. While Pulso is open, select **Pulso** in the official
+   Spotify app's device picker. Pulso reuses the saved session on later launches.
+   Select a track in the terminal and press **Enter** to play it.
 
 Register this exact redirect URI in your Spotify application:
 
@@ -89,10 +91,15 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | `?` | Help |
 | `q` / `Ctrl+C` | Quit |
 
+The playback strip also has clickable controls. Click the progress bar to
+seek directly. **Loop** cycles through off, collection, and single-track repeat.
+
 ## Quality
 
-Native playback requests Spotify's 320 kbps quality setting. Actual availability
-depends on Spotify and the account. This engine plays lossy streams.
+Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium.
+Choose the device quality in Spotify. Pulso's playback controls do not report
+the delivered stream quality. The optional `--spotify-engine librespot` requests
+Spotify's 320 kbps lossy quality setting.
 
 Local FLAC is decoded at its source sample rate and sent as 32-bit integer PCM.
 The header shows the file's sample rate and bit depth. System mixing, volume,
@@ -106,8 +113,9 @@ The audio cache defaults to `$XDG_CACHE_HOME/pulso/spotify` or
 `PULSO_DATA_DIR`, `PULSO_CACHE_DIR`, or `PULSO_SPOTIFY_CLIENT_ID` to override defaults.
 `.env` files are not automatically loaded.
 
-Legacy Soloist shell utilities such as `pulso now --json` and `pulso play` require
-a separate Soloist installation. `pulso ui` explicitly opens the same default player.
+Set `PULSO_SPOTIFY_ENGINE=librespot` to change the default audio engine.
+`pulso ui` explicitly opens the same default player. Soloist shell utilities
+such as `pulso now --json` and `pulso play` are also available.
 
 ```sh
 cargo fmt --all -- --check

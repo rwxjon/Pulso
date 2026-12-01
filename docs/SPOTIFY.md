@@ -2,17 +2,13 @@
 
 ## Catalog and audio permissions
 
-Pulso uses the Spotify Web API for search and library, and embeds librespot
-for Premium audio playback. Both permissions use browser authorization.
+Pulso uses the Spotify Web API for search and library and Spotify Soloist for
+Premium audio playback. Those connections are set up separately.
 
 | Permission | How to authorize |
 | --- | --- |
 | Search and library | Press Ctrl+L and confirm your Spotify developer app's public Client ID |
-| Audio | Select a track and press Enter, or open Settings (6) and press e |
-
-Catalog authorization uses your Spotify developer app. Audio authorization
-uses librespot's playback OAuth client and its own loopback return address,
-`http://127.0.0.1:5588/login`.
+| Audio | Select Pulso once from the Spotify app's device picker |
 
 ## Connect search and your library
 
@@ -47,41 +43,63 @@ if Spotify revokes the authorization. The requested scopes are read-only library
 private/collaborative playlists, and recent playback. Search does not require
 write access to your library.
 
-## Playback and quality
+## Pair Soloist and play
 
-Search with `/` and press Enter to submit. Open an album or playlist and press
-Enter on a track to start the collection from that selection. Press `a` to add
-a track to the manual queue. Pulso plays those tracks next, then continues the
-collection. Open Queue (4) to see the upcoming order and press `n` to advance.
-Press `?` for the complete control list. Playlist-item access can return 403 for playlists
-you do not own or collaborate on under Spotify's current API rules.
+1. Install [Spotify Soloist](https://developer.spotify.com/documentation/soloist)
+   1.4 or later and open Pulso. Pulso launches the installed executable when
+   using Spotify and closes it on exit.
+2. If you have not saved the Soloist API key, open **Settings (6)** and press
+   **Shift+K**. The input is masked. Pulso also reuses a key saved with
+   `pulso spotify setup`.
+3. Keep Pulso open and select **Pulso** in the official Spotify app's device
+   picker. Use a device on the same local network. Soloist saves the session
+   for subsequent launches.
 
-The native engine requests 320 kbps lossy playback on Spotify Premium and
-uses the system default PulseAudio or PipeWire-Pulse output. The account and
-Spotify determine whether a stream is available.
+Search with `/` and press **Enter** to submit. Press **Enter** on any track to
+play it, or **Ctrl+Enter** on an album or playlist to start the full collection.
+If you opened a collection, **Ctrl+Enter** on one of its tracks starts the
+collection from the beginning with Soloist. Press **a** to add tracks to the
+queue. Open **Queue (4)** for the upcoming order. **?** shows the shortcuts.
+The playback strip provides clickable controls and a seek bar. Playlist-item
+access can return 403 for playlists you do not own or collaborate on.
+
+Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium. Choose
+the streaming quality for the device in Spotify's settings. Pulso does not
+display the delivered stream format.
+
+## Optional librespot engine
+
+Launch with `pulso --spotify-engine librespot` to use the embedded engine.
+Select a track and approve playback in the browser. The playback callback
+uses `http://127.0.0.1:5588/login`. This engine requests the 320 kbps lossy
+Spotify format. Selecting a track inside an album or playlist plays the
+collection from that track.
 
 ## Local files and troubleshooting
 
 State defaults to `~/.local/share/pulso/spotify`. The catalog Client ID and
-tokens use `web-client.json` and `web-token.json`; the reusable audio session
-lives in the private `native` directory. The audio cache defaults to
-`~/.cache/pulso/spotify/native`.
+tokens use `web-client.json` and `web-token.json`. Soloist's private state
+uses the Spotify data directory. Librespot keeps its audio session in the
+`native` subdirectory. The default cache root is `~/.cache/pulso/spotify`.
 
 | Symptom | Action |
 | --- | --- |
 | Search requires authorization | Press Ctrl+L to authorize the catalog. |
-| Playback requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
+| Soloist is waiting for pairing | Keep Pulso open and select Pulso in the Spotify app on the same network. |
+| Soloist needs a key | Open Settings (6) and press Shift+K. |
+| Librespot requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
 | Audio connection failed | Open Settings (6) and press e to retry. |
 | Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
 | Spotify did not return the audio key in time | Check the network connection and retry the track. |
 | Spotify did not offer a supported audio format | Try another Spotify track. |
 | Playback starts silently | Check the default sound output and the PulseAudio or PipeWire-Pulse session. |
-| Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for audio. |
+| Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for librespot audio. |
 | Playlist 403 | Try a playlist you own or collaborate on. |
 
 ## Official references
 
 - [librespot](https://github.com/librespot-org/librespot)
+- [Soloist authentication](https://developer.spotify.com/documentation/soloist/concepts/authentication)
 - [Web API PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
 - [Playlist items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)

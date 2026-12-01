@@ -5,11 +5,11 @@ track implementation separately from real-account validation; they are not dates
 
 ## Next up
 
-1. Verify Spotify playback with a real Premium account. Select a track in Pulso,
-   authorize audio in the browser, and hear that track. Restart Pulso and play
-   another track using the saved session. Check pause, seek, skip, and volume.
-2. Verify continuous playback with a real album and a long playlist. Start at a
-   later track, add a song to the queue, then check that the collection resumes.
+1. Verify Spotify playback with a real Premium account. Pair Soloist in the
+   Spotify app, then start a track in Pulso. Restart Pulso and play another
+   track using the saved session. Check pause, seek, skip, and volume.
+2. Verify continuous playback with a real album and a long playlist. Start the
+   collection, add a song to the queue, then check that the collection resumes.
 3. Check retry and error messages with Spotify unreachable and with the default
    audio output unavailable.
 4. Measure CPU, memory, and cache growth while signed in and playing. The first
@@ -26,17 +26,18 @@ track implementation separately from real-account validation; they are not dates
 - [x] Browse liked songs, playlists, collections, recent plays, and paginated results.
 - [x] Live queue, play/pause, skip, seek, volume, shuffle, repeat, and enqueue controls.
 - [x] Own the native audio session within the application's lifetime.
-- [x] Catalog and native audio sign-in using PKCE.
+- [x] Catalog sign-in using PKCE, Soloist pairing, and optional librespot PKCE.
+- [x] Launch and close Soloist from the TUI and reuse its saved session.
 - [x] Separate render, catalog, and audio work; reject stale catalog responses.
 - [x] Private token storage, token refresh, origin validation, and rate-limit handling.
 - [x] Preserve shell utilities for scripting.
 - [x] Verify catalog sign-in and real track search with the maintainer's account.
 - [ ] Verify liked songs, playlist contents, and pagination.
-- [ ] Authorize native audio and verify audible playback from the TUI.
+- [ ] Pair Soloist and verify audible playback from the TUI.
 
-Spotify refused the audio key (`0 1`) during the maintainer's playback test.
+Spotify refused the audio key (`0 1`) in the previous librespot playback test.
 This matches [librespot's account compatibility issue](https://github.com/librespot-org/librespot/issues/1649)
-and blocks verification with that account.
+and prevents verifying librespot with that account.
 
 **Exit:** one terminal is enough for normal browsing and playback after initial
 Spotify catalog and audio authorization.
@@ -46,7 +47,8 @@ Spotify catalog and audio authorization.
 - [ ] Verify network loss, token revocation, audio session expiry, and reconnect behavior.
 - [ ] Verify session restoration after clean quit and restart with real playback.
 - [ ] Check every control against actual playback, including queued/context transitions.
-- [x] Send the album or playlist and selected track together to the playback engine.
+- [x] Start an album or playlist from the TUI. Librespot also supports starting at the selected track.
+- [x] Clickable playback controls and seeking from the progress bar.
 - [x] Use the engine's queue to insert tracks ahead of the remaining collection.
 - [x] Keep audio errors visible with retry or reauthorization instructions.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
@@ -54,7 +56,7 @@ Spotify catalog and audio authorization.
 - [ ] Better catalog artwork display when terminal capabilities permit it.
 - [ ] Refine narrow-terminal layouts, accessibility, and focus visibility.
 - [ ] Measure full-stack RSS, CPU, startup time, and cache growth.
-- [ ] Investigate lossless playback that can start directly from the terminal.
+- [ ] Verify delivered lossless stream quality when using Soloist.
 
 ## M2 — Local files
 

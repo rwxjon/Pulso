@@ -22,6 +22,8 @@ fn panel(title: &str) -> Block<'_> {
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.setup_button = Rect::default();
+    app.transport_buttons.fill(Rect::default());
+    app.seek_bar = Rect::default();
     app.list_rect = Rect::default();
     app.sidebar_rect = Rect::default();
     frame.render_widget(
@@ -72,7 +74,10 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             app.local_format.as_str()
         }
     } else {
-        "SPOTIFY · NATIVE AUDIO"
+        match app.spotify_engine {
+            SpotifyEngine::Soloist => "SPOTIFY · SOLOIST",
+            SpotifyEngine::Librespot => "SPOTIFY · LIBRESPOT",
+        }
     };
     let status = if app.audio_problem().is_some() {
         "◌ Audio needs attention"
@@ -452,6 +457,7 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
+    let soloist = app.spotify_engine == SpotifyEngine::Soloist;
     let lines = vec![
         Line::from("  ACCOUNT").fg(GREEN).bold(),
         Line::from(if app.signed_in {
@@ -462,10 +468,26 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         .fg(MUTED),
         Line::from("  Ctrl+L  Connect or reconnect the catalog").fg(TEXT),
         Line::from(""),
-        Line::from("  NATIVE AUDIO").fg(GREEN).bold(),
+        Line::from(if soloist {
+            "  SPOTIFY SOLOIST"
+        } else {
+            "  LIBRESPOT"
+        })
+        .fg(GREEN)
+        .bold(),
         Line::from("  e       Connect or retry audio").fg(TEXT),
-        Line::from("  Shift+A Authorize audio again").fg(TEXT),
-        Line::from("  Configured maximum bitrate · 320 kbps").fg(MUTED),
+        Line::from(if soloist {
+            "  Shift+K Save the Soloist API key"
+        } else {
+            "  Shift+A Authorize audio again"
+        })
+        .fg(TEXT),
+        Line::from(if soloist {
+            "  First use · select Pulso in the Spotify app"
+        } else {
+            "  Configured maximum bitrate · 320 kbps"
+        })
+        .fg(MUTED),
     ];
     frame.render_widget(
         Paragraph::new(lines)
@@ -485,6 +507,18 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
             "Sign in to play",
             "Press Ctrl+L to connect your Spotify account.",
         ))
+    } else if app.spotify_engine == SpotifyEngine::Soloist {
+        if app.playback.connected {
+            Some((
+                "Pair Pulso with Spotify",
+                "Open Spotify on the same network and choose Pulso under Connect to a device.",
+            ))
+        } else {
+            Some((
+                "Waiting for Soloist",
+                "Open Settings (6) and press e to retry or Shift+K to set up the key.",
+            ))
+        }
     } else if !app.streaming_authorized {
         Some((
             "Authorize Spotify audio",
@@ -498,8 +532,12 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&str, &str)>) {
+fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<(&str, &str)>) {
     frame.render_widget(panel(" NOW PLAYING "), area);
+    let inner = area.inner(ratatui::layout::Margin::new(1, 1));
+    let [details, transport] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+    draw_transport(frame, app, transport);
     let problem = app.audio_problem();
     if let Some((heading, hint)) = problem
         .map(|message| ("Audio needs attention", message))
@@ -525,17 +563,17 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
                 Line::from(hint).fg(TEXT),
             ])
             .wrap(Wrap { trim: true }),
-            area.inner(ratatui::layout::Margin::new(2, 1)),
+            details.inner(ratatui::layout::Margin::new(1, 0)),
         );
         return;
     }
     let cols = Layout::horizontal([
         Constraint::Length(9),
         Constraint::Min(10),
-        Constraint::Length(28),
+        Constraint::Length(20),
     ])
     .spacing(1)
-    .split(area.inner(ratatui::layout::Margin::new(1, 1)));
+    .split(details);
     frame.render_widget(
         Paragraph::new(vec![
             Line::from("╭─────╮"),
@@ -579,6 +617,7 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
     .split(rows[3]);
     frame.render_widget(Paragraph::new(time(pos)).fg(MUTED), progress[0]);
     let ratio = if item.duration_ms > 0 {
+        app.seek_bar = progress[1];
         pos as f64 / item.duration_ms as f64
     } else {
         0.0
@@ -608,23 +647,71 @@ fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&st
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from("⏮     ▷ / Ⅱ     ⏭").fg(TEXT),
             Line::from(state).fg(GREEN),
             Line::from(format!("Volume {}%  − / +", app.playback.volume)).fg(MUTED),
             if app.local_active {
                 Line::from("p  Restart track").fg(MUTED)
             } else {
-                Line::from(format!(
-                    "Shuffle {} · Repeat {}",
-                    if app.playback.shuffle { "on" } else { "off" },
-                    app.playback.repeat
-                ))
+                Line::from(match app.playback.repeat.as_str() {
+                    "context" => "Loop collection",
+                    "track" => "Loop track",
+                    _ => "",
+                })
                 .fg(MUTED)
             },
         ])
         .alignment(Alignment::Right),
         cols[2],
     );
+}
+
+fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
+    let labels = [
+        " Mix ",
+        " Prev ",
+        " −10s ",
+        if app.playback.playing {
+            " Pause "
+        } else {
+            " Play "
+        },
+        " +10s ",
+        " Next ",
+        match app.playback.repeat.as_str() {
+            "context" => " Loop all ",
+            "track" => " Loop 1 ",
+            _ => " Loop ",
+        },
+    ];
+    let buttons =
+        Layout::horizontal(labels.map(|label| Constraint::Length(label.chars().count() as u16)))
+            .flex(Flex::Center)
+            .spacing(1)
+            .split(area);
+    for (index, ((action, label), rect)) in TRANSPORT
+        .into_iter()
+        .zip(labels)
+        .zip(buttons.iter().copied())
+        .enumerate()
+    {
+        let enabled = app.transport_ready(action);
+        let active = match action {
+            Transport::Shuffle => app.playback.shuffle,
+            Transport::Repeat => app.playback.repeat != "off",
+            Transport::TogglePlay => true,
+            _ => false,
+        };
+        let style = match (enabled, active, action) {
+            (false, _, _) => Style::default().fg(MUTED),
+            (true, _, Transport::TogglePlay) => Style::default().bg(GREEN).fg(BG).bold(),
+            (true, true, _) => Style::default().bg(ACTIVE).fg(GREEN).bold(),
+            _ => Style::default().bg(BORDER).fg(TEXT),
+        };
+        if enabled {
+            app.transport_buttons[index] = rect;
+        }
+        frame.render_widget(Line::from(label).style(style), rect);
+    }
 }
 
 fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
@@ -655,7 +742,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
                 "PLAYBACK",
                 "  Space  Play / pause      n / p  Next / previous",
                 "  ← / →  Seek 10 seconds      − / +  Volume",
-                "  s  Shuffle      r  Repeat      Ctrl+Enter  Play collection",
+                "  s  Mix      r  Loop      Ctrl+Enter  Play collection",
                 "",
                 "ACCOUNT & APP",
                 "  Ctrl+L  Connect Spotify      Ctrl+O  Open Spotify link",
@@ -710,6 +797,17 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
             ],
             None,
             false,
+        ),
+        Modal::SoloistKey(input) => (
+            " SOLOIST API KEY ",
+            vec![
+                "Paste your Spotify Soloist API key and press Enter.",
+                "Input stays hidden and the key is stored locally.",
+                "",
+                "SOLOIST API KEY",
+            ],
+            Some(input),
+            true,
         ),
         Modal::SignInError(message) => (
             " SPOTIFY SIGN-IN ",

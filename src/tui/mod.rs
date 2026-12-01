@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::{
     catalog::{self, AuthFlow, BrowserSignIn, Catalog, MediaItem, Page},
+    cli::SpotifyEngine,
     config::Config,
     local,
     player::{self, Player},
@@ -199,9 +200,31 @@ enum Modal {
     Exchanging,
     SignInError(String),
     AudioSignIn,
+    SoloistKey(Input),
     Reference(Input),
     Folder(Input),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Shuffle,
+    Previous,
+    Rewind,
+    TogglePlay,
+    Forward,
+    Next,
+    Repeat,
+}
+
+const TRANSPORT: [Transport; 7] = [
+    Transport::Shuffle,
+    Transport::Previous,
+    Transport::Rewind,
+    Transport::TogglePlay,
+    Transport::Forward,
+    Transport::Next,
+    Transport::Repeat,
+];
 
 struct Content {
     title: String,
@@ -285,7 +308,7 @@ impl Playback {
             "playback_state" => {
                 self.item = MediaItem::from_engine(&value["item"]);
                 self.playing = value["status"] == "playing";
-                self.buffering = value["status"] == "loading";
+                self.buffering = matches!(value["status"].as_str(), Some("loading" | "buffering"));
                 self.position_ms = value["position"]["position_ms"].as_u64().unwrap_or(0);
                 self.received = Instant::now();
                 self.volume = value["volume"].as_u64().unwrap_or(0).min(100);
@@ -323,6 +346,7 @@ struct App {
     client_id: String,
     signed_in: bool,
     streaming_authorized: bool,
+    spotify_engine: SpotifyEngine,
     pending_play: Option<PlaySelection>,
     audio_error: Option<String>,
     track_error: Option<&'static str>,
@@ -343,6 +367,8 @@ struct App {
     sidebar_stride: usize,
     sidebar_offset: usize,
     setup_button: Rect,
+    transport_buttons: [Rect; TRANSPORT.len()],
+    seek_bar: Rect,
 }
 
 impl App {
@@ -351,6 +377,7 @@ impl App {
         catalog_tx: Sender<CatalogRequest>,
         client_id: String,
         signed_in: bool,
+        spotify_engine: SpotifyEngine,
     ) -> Self {
         Self {
             nav: 0,
@@ -368,6 +395,7 @@ impl App {
             client_id,
             signed_in,
             streaming_authorized: false,
+            spotify_engine,
             pending_play: None,
             audio_error: None,
             track_error: None,
@@ -388,6 +416,8 @@ impl App {
             sidebar_stride: 1,
             sidebar_offset: 0,
             setup_button: Rect::default(),
+            transport_buttons: [Rect::default(); TRANSPORT.len()],
+            seek_bar: Rect::default(),
         }
     }
     fn needs_catalog_setup(&self) -> bool {
@@ -602,7 +632,17 @@ impl App {
         self.clear_audio_problem();
         if !self.playback.logged_in {
             self.pending_play = Some(selection);
-            if self.streaming_authorized {
+            if self.spotify_engine == SpotifyEngine::Soloist {
+                if self.playback.connected {
+                    self.notice(
+                        "Choose Pulso in the Spotify device picker to play this track.",
+                        false,
+                    );
+                } else {
+                    let _ = self.player.tx.send(player::Request::Retry);
+                    self.notice("Starting Soloist. Waiting for the audio connection…", false);
+                }
+            } else if self.streaming_authorized {
                 let _ = self.player.tx.send(player::Request::Retry);
                 self.notice(
                     "Connecting audio. Your selection will play when ready.",
@@ -619,6 +659,68 @@ impl App {
         );
         self.notice(format!("Opening {}…", selection.item.title), false);
     }
+
+    fn transport_ready(&self, action: Transport) -> bool {
+        if self.local_active {
+            !self.playback.item.uri.is_empty()
+                && matches!(
+                    action,
+                    Transport::Previous
+                        | Transport::Rewind
+                        | Transport::TogglePlay
+                        | Transport::Forward
+                )
+        } else {
+            self.playback.logged_in
+        }
+    }
+
+    fn transport(&mut self, action: Transport) {
+        if !self.transport_ready(action) {
+            return;
+        }
+        match action {
+            Transport::Shuffle => self
+                .player
+                .command("set_shuffle", json!({"enabled": !self.playback.shuffle})),
+            Transport::Previous if self.local_active => self.seek(0),
+            Transport::Previous => self.player.command("skip_prev", json!({})),
+            Transport::Next => {
+                self.clear_audio_problem();
+                self.player.command("skip_next", json!({}));
+            }
+            Transport::Rewind => self.seek(self.playback.position().saturating_sub(10000)),
+            Transport::Forward => self.seek(self.playback.position().saturating_add(10000)),
+            Transport::TogglePlay => self.player.command(
+                if self.playback.playing {
+                    "pause"
+                } else {
+                    "play"
+                },
+                json!({}),
+            ),
+            Transport::Repeat => {
+                let (first, second, enabled) = match self.playback.repeat.as_str() {
+                    "off" => ("set_repeat_track", "set_repeat_context", true),
+                    "context" => ("set_repeat_context", "set_repeat_track", true),
+                    _ => ("set_repeat_track", "set_repeat_context", false),
+                };
+                self.player.command(first, json!({"enabled": false}));
+                self.player.command(second, json!({"enabled": enabled}));
+            }
+        }
+    }
+
+    fn seek(&self, position: u64) {
+        let duration = self.playback.item.duration_ms;
+        let position = if duration == 0 {
+            position
+        } else {
+            position.min(duration)
+        };
+        self.player
+            .command("seek", json!({"position_ms": position}));
+    }
     fn open(&mut self, force_play: bool) {
         if self.nav == LOCAL_NAV {
             self.open_local();
@@ -627,8 +729,7 @@ impl App {
         if let Some(item) = self.selected() {
             if self.nav == 3 && !force_play {
                 if self.content.selected == 0 {
-                    self.clear_audio_problem();
-                    self.player.command("skip_next", json!({}));
+                    self.transport(Transport::Next);
                 } else {
                     self.notice(
                         "Select the first track in the queue or press n to play it next.",
@@ -653,6 +754,20 @@ impl App {
                 let collection = matches!(item.kind.as_str(), "track" | "episode")
                     .then(|| self.content.collection.clone())
                     .flatten();
+                if force_play
+                    && self.spotify_engine == SpotifyEngine::Soloist
+                    && let Some(uri) = collection
+                {
+                    self.play(PlaySelection {
+                        item: MediaItem {
+                            uri,
+                            title: self.content.title.clone(),
+                            ..MediaItem::default()
+                        },
+                        collection: None,
+                    });
+                    return;
+                }
                 self.play(PlaySelection { item, collection });
             }
         }
@@ -680,9 +795,12 @@ impl App {
     }
     fn input(&mut self) -> Option<&mut Input> {
         match self.modal.as_mut() {
-            Some(Modal::Client(input) | Modal::Reference(input) | Modal::Folder(input)) => {
-                Some(input)
-            }
+            Some(
+                Modal::Client(input)
+                | Modal::SoloistKey(input)
+                | Modal::Reference(input)
+                | Modal::Folder(input),
+            ) => Some(input),
             Some(Modal::Callback { input, .. }) => Some(input),
             _ if self.search_edit => Some(&mut self.search),
             _ => None,
@@ -728,6 +846,16 @@ impl App {
                     Some(Modal::SignInError(_)) => self.login(),
                     Some(Modal::AudioSignIn) => {
                         self.open_sign_in(BrowserSignIn::start_audio(), true)
+                    }
+                    Some(Modal::SoloistKey(input)) => {
+                        self.use_spotify();
+                        self.clear_audio_problem();
+                        self.playback = Playback::default();
+                        self.queue.clear();
+                        let _ = self
+                            .player
+                            .tx
+                            .send(player::Request::StoreSoloistKey(input.text.trim().into()));
                     }
                     Some(Modal::Folder(input)) => {
                         if !input.text.is_empty() {
@@ -830,34 +958,11 @@ impl App {
                 }
             }
             KeyCode::Backspace | KeyCode::Esc => self.back(),
-            KeyCode::Char(' ') => self.player.command(
-                if self.playback.playing {
-                    "pause"
-                } else {
-                    "play"
-                },
-                json!({}),
-            ),
-            KeyCode::Char('n') if !self.local_active => {
-                self.clear_audio_problem();
-                self.player.command("skip_next", json!({}));
-            }
-            KeyCode::Char('p') if self.local_active => {
-                self.player.command("seek", json!({"position_ms":0}))
-            }
-            KeyCode::Char('p') => self.player.command("skip_prev", json!({})),
-            KeyCode::Left => self.player.command(
-                "seek",
-                json!({"position_ms":self.playback.position().saturating_sub(10000)}),
-            ),
-            KeyCode::Right => {
-                let position = self.playback.position().saturating_add(10000);
-                let end = self.playback.item.duration_ms;
-                self.player.command(
-                    "seek",
-                    json!({"position_ms": if end == 0 { position } else { position.min(end) }}),
-                );
-            }
+            KeyCode::Char(' ') => self.transport(Transport::TogglePlay),
+            KeyCode::Char('n') => self.transport(Transport::Next),
+            KeyCode::Char('p') => self.transport(Transport::Previous),
+            KeyCode::Left => self.transport(Transport::Rewind),
+            KeyCode::Right => self.transport(Transport::Forward),
             KeyCode::Char('+') | KeyCode::Char('=') => self.player.command(
                 "set_volume",
                 json!({"volume":(self.playback.volume+5).min(100)}),
@@ -866,20 +971,8 @@ impl App {
                 "set_volume",
                 json!({"volume":self.playback.volume.saturating_sub(5)}),
             ),
-            KeyCode::Char('s') if !self.local_active => self
-                .player
-                .command("set_shuffle", json!({"enabled":!self.playback.shuffle})),
-            KeyCode::Char('r') if !ctrl && !self.local_active => {
-                let mode = match self.playback.repeat.as_str() {
-                    "off" => "context",
-                    "context" => "track",
-                    _ => "off",
-                };
-                self.player
-                    .command("set_repeat_track", json!({"enabled":mode=="track"}));
-                self.player
-                    .command("set_repeat_context", json!({"enabled":mode=="context"}));
-            }
+            KeyCode::Char('s') if !ctrl => self.transport(Transport::Shuffle),
+            KeyCode::Char('r') if !ctrl => self.transport(Transport::Repeat),
             KeyCode::Char('r') if ctrl && self.nav == LOCAL_NAV => {
                 self.read_folder(self.local_folder.clone())
             }
@@ -905,7 +998,7 @@ impl App {
             }
             KeyCode::Char('e') if self.nav == 5 => {
                 self.clear_audio_problem();
-                if self.streaming_authorized {
+                if self.spotify_engine == SpotifyEngine::Soloist || self.streaming_authorized {
                     self.use_spotify();
                     let _ = self.player.tx.send(player::Request::Retry);
                     self.notice("Connecting Spotify audio…", false);
@@ -913,9 +1006,16 @@ impl App {
                     self.modal = Some(Modal::AudioSignIn);
                 }
             }
-            KeyCode::Char('A') if self.nav == 5 => {
+            KeyCode::Char('A')
+                if self.nav == 5 && self.spotify_engine == SpotifyEngine::Librespot =>
+            {
                 self.clear_audio_problem();
                 self.modal = Some(Modal::AudioSignIn);
+            }
+            KeyCode::Char('K')
+                if self.nav == 5 && self.spotify_engine == SpotifyEngine::Soloist =>
+            {
+                self.modal = Some(Modal::SoloistKey(Input::default()));
             }
             _ => {}
         }
@@ -1064,6 +1164,16 @@ impl App {
             _ if self.local_active => {}
             player::Event::Message(value) => {
                 self.playback.event(&value);
+                if value["type"] == "auth_state" && !self.playback.logged_in {
+                    self.playback = Playback {
+                        connected: true,
+                        ..Playback::default()
+                    };
+                    self.queue.clear();
+                    if self.nav == 3 {
+                        self.content.items.clear();
+                    }
+                }
                 if value["type"] == "playback_state" && self.playback.playing {
                     self.track_error = None;
                 }
@@ -1156,7 +1266,12 @@ fn default_music_folder() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>) -> Result<()> {
+pub fn run(
+    config: Config,
+    client_id: Option<String>,
+    music_dir: Option<PathBuf>,
+    engine: SpotifyEngine,
+) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The interactive player needs a terminal. Run `pulso` in your terminal, or use `pulso --help` for shell commands"
@@ -1166,7 +1281,7 @@ pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>
     let signed_in = catalog.signed_in();
     let (catalog_tx, catalog_rx) = catalog_worker(catalog);
     let streaming_authorized = Player::has_credentials(&config);
-    let player = Player::spawn(config, music_dir.is_none());
+    let player = Player::spawn(config, engine, music_dir.is_none());
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     execute!(
@@ -1177,7 +1292,7 @@ pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>
         Hide
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::new(player, catalog_tx, client_id, signed_in);
+    let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
     app.streaming_authorized = streaming_authorized;
     if let Some(path) = music_dir {
         app.local_folder = path;
@@ -1221,7 +1336,20 @@ pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>
                         MouseEventKind::ScrollUp => app.move_selection(-3),
                         MouseEventKind::Down(event::MouseButton::Left) => {
                             let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-                            if app.needs_catalog_setup() && app.setup_button.contains(point) {
+                            if let Some(index) = app
+                                .transport_buttons
+                                .iter()
+                                .position(|button| button.contains(point))
+                            {
+                                app.transport(TRANSPORT[index]);
+                            } else if app.seek_bar.contains(point) {
+                                let width = u64::from(app.seek_bar.width.saturating_sub(1)).max(1);
+                                let offset = u64::from(mouse.column - app.seek_bar.x);
+                                app.seek(
+                                    app.playback.item.duration_ms.saturating_mul(offset) / width,
+                                );
+                            } else if app.needs_catalog_setup() && app.setup_button.contains(point)
+                            {
                                 app.login();
                             } else if app.sidebar_rect.contains(point) {
                                 let row = usize::from(mouse.row - app.sidebar_rect.y)
@@ -1257,7 +1385,13 @@ mod tests {
 
     fn test_app() -> App {
         let (tx, _) = mpsc::channel();
-        App::new(Player::fake(), tx, String::new(), false)
+        App::new(
+            Player::fake(),
+            tx,
+            String::new(),
+            false,
+            SpotifyEngine::Librespot,
+        )
     }
 
     fn screen_text(app: &mut App, width: u16, height: u16) -> String {
@@ -1297,7 +1431,13 @@ mod tests {
     #[test]
     fn setup_keys_open_the_saved_client_and_escape_returns_to_the_catalog() {
         let (tx, _) = mpsc::channel();
-        let mut app = App::new(Player::fake(), tx, "saved-client".into(), false);
+        let mut app = App::new(
+            Player::fake(),
+            tx,
+            "saved-client".into(),
+            false,
+            SpotifyEngine::Librespot,
+        );
         for (code, modifiers) in [
             (KeyCode::Enter, KeyModifiers::NONE),
             (KeyCode::Char('l'), KeyModifiers::CONTROL),
@@ -1500,6 +1640,67 @@ mod tests {
                 .expect("visible version footer");
             assert!(version > close);
         }
+    }
+
+    #[test]
+    fn soloist_retains_the_selected_track_until_pairing_completes() {
+        let mut app = test_app();
+        app.spotify_engine = SpotifyEngine::Soloist;
+        app.signed_in = true;
+        app.player_event(player::Event::Message(
+            json!({"type": "auth_state", "logged_in": false}),
+        ));
+        app.content.collection = Some("spotify:album:example".into());
+        app.content.title = "Test album".into();
+        app.content.items.push(MediaItem {
+            kind: "track".into(),
+            uri: "spotify:track:example".into(),
+            title: "Test track".into(),
+            ..MediaItem::default()
+        });
+        app.open(true);
+        assert_eq!(
+            app.pending_play.as_ref().unwrap().item.uri,
+            "spotify:album:example"
+        );
+        app.open(false);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.pending_play.as_ref().unwrap().item.uri,
+            "spotify:track:example"
+        );
+        assert!(screen_text(&mut app, 72, 22).contains("Pair Pulso with Spotify"));
+        app.player_event(player::Event::Message(
+            json!({"type": "auth_state", "logged_in": true}),
+        ));
+        assert!(app.pending_play.is_none());
+        assert!(app.message.contains("Opening Test track"));
+    }
+
+    #[test]
+    fn compact_player_renders_seven_distinct_click_targets() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.playback.logged_in = true;
+        app.playback.shuffle = true;
+        app.playback.repeat = "track".into();
+        let ready = screen_text(&mut app, 72, 22);
+        for label in ["Mix", "Prev", "−10s", "Play", "+10s", "Next", "Loop 1"] {
+            assert!(ready.contains(label));
+        }
+        assert!(
+            app.transport_buttons
+                .iter()
+                .all(|rect| rect.width > 0 && rect.height == 1)
+        );
+        assert!(
+            app.transport_buttons
+                .windows(2)
+                .all(|pair| pair[0].right() <= pair[1].x)
+        );
+        app.playback.logged_in = false;
+        screen_text(&mut app, 72, 22);
+        assert!(app.transport_buttons.iter().all(|rect| rect.is_empty()));
     }
 
     #[test]
