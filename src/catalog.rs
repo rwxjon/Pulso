@@ -1,3 +1,5 @@
+mod callback;
+
 use std::{
     fs,
     io::Write,
@@ -170,6 +172,23 @@ pub struct AuthFlow {
     pub url: String,
 }
 
+pub struct BrowserSignIn {
+    pub flow: AuthFlow,
+    listener: callback::CallbackListener,
+}
+
+impl BrowserSignIn {
+    pub fn start(client_id: &str) -> Result<Self> {
+        let flow = AuthFlow::new(client_id)?;
+        let listener = callback::CallbackListener::bind(REDIRECT_URI, &flow.state)?;
+        Ok(Self { flow, listener })
+    }
+
+    pub fn poll(&mut self) -> Result<Option<String>> {
+        self.listener.poll()
+    }
+}
+
 impl AuthFlow {
     pub fn new(client_id: &str) -> Result<Self> {
         ensure!(
@@ -211,6 +230,9 @@ impl AuthFlow {
             url.scheme() == base.scheme()
                 && url.host_str() == base.host_str()
                 && url.port() == base.port()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
                 && url.path() == base.path(),
             "The callback URL does not match the registered redirect URI"
         );
@@ -240,10 +262,10 @@ impl AuthFlow {
 
 pub struct Catalog {
     agent: ureq::Agent,
+    token_endpoint: String,
     state_dir: PathBuf,
     token: Option<Token>,
     pub client_id: String,
-    pending: Option<AuthFlow>,
     retry_after: u64,
 }
 
@@ -268,10 +290,10 @@ impl Catalog {
             .into();
         Self {
             agent,
+            token_endpoint: "https://accounts.spotify.com/api/token".into(),
             state_dir,
             token,
             client_id,
-            pending: None,
             retry_after: 0,
         }
     }
@@ -280,25 +302,7 @@ impl Catalog {
         self.token.is_some()
     }
 
-    pub fn begin_auth(&mut self, client_id: String) -> Result<String> {
-        let flow = AuthFlow::new(client_id.trim())?;
-        private_json(
-            &self.state_dir.join("web-client.json"),
-            &ClientSettings {
-                client_id: flow.client_id.clone(),
-            },
-        )?;
-        self.client_id = flow.client_id.clone();
-        let url = flow.url.clone();
-        self.pending = Some(flow);
-        Ok(url)
-    }
-
-    pub fn complete_auth(&mut self, callback: &str) -> Result<()> {
-        let flow = self
-            .pending
-            .as_ref()
-            .context("Start sign-in again before pasting a callback")?;
+    pub fn complete_auth(&mut self, flow: AuthFlow, callback: &str) -> Result<()> {
         let code = flow.code(callback)?;
         let value = self.token_request(&[
             ("client_id", &flow.client_id),
@@ -308,9 +312,15 @@ impl Catalog {
             ("code_verifier", &flow.verifier),
         ])?;
         let token = parse_token(&value, &flow.client_id, None)?;
+        private_json(
+            &self.state_dir.join("web-client.json"),
+            &ClientSettings {
+                client_id: flow.client_id.clone(),
+            },
+        )?;
         private_json(&self.state_dir.join("web-token.json"), &token)?;
+        self.client_id = flow.client_id;
         self.token = Some(token);
-        self.pending = None;
         Ok(())
     }
 
@@ -391,7 +401,7 @@ impl Catalog {
     fn token_request(&self, form: &[(&str, &str)]) -> Result<Value> {
         let mut response = self
             .agent
-            .post("https://accounts.spotify.com/api/token")
+            .post(&self.token_endpoint)
             .send_form(form.iter().copied())
             .context("Could not reach Spotify sign-in")?;
         let status = response.status().as_u16();
@@ -481,6 +491,70 @@ pub fn private_json(path: &Path, value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approved_callback_exchanges_pkce_code_and_restores_session() {
+        use std::{
+            io::{BufRead, BufReader, Read},
+            net::TcpListener,
+            thread,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/api/token", server.local_addr().unwrap());
+        let client_id = "0123456789abcdef0123456789abcdef";
+        let flow = AuthFlow::new(client_id).unwrap();
+        let verifier = flow.verifier.clone();
+        let callback = format!("{REDIRECT_URI}?code=test-code&state={}", flow.state);
+        let exchange = thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /api/token "));
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!((1..4096).contains(&length));
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let form: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            assert_eq!(form["client_id"], client_id);
+            assert_eq!(form["grant_type"], "authorization_code");
+            assert_eq!(form["code_verifier"], verifier);
+            assert_eq!(form["code"], "test-code");
+            assert_eq!(form["redirect_uri"], REDIRECT_URI);
+            let body =
+                r#"{"access_token":"sample","refresh_token":"sample-refresh","expires_in":3600}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::new(dir.path().into(), None);
+        catalog.token_endpoint = endpoint;
+        catalog.agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .into();
+        catalog.complete_auth(flow, &callback).unwrap();
+        exchange.join().unwrap();
+        let restored = Catalog::new(dir.path().into(), None);
+        assert!(restored.signed_in());
+        assert_eq!(restored.client_id, client_id);
+    }
 
     #[test]
     fn pkce_callback_requires_exact_origin_state_and_single_code() {

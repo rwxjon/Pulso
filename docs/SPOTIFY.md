@@ -9,7 +9,7 @@ and personal library data. The audio key you already saved remains valid.
 | --- | --- | --- |
 | Soloist API key | Official playback engine | Settings (6), then Shift+K |
 | Web API Client ID | Catalog OAuth application identity | Enter on the sign-in prompt, or Ctrl+L |
-| User authorization | Search and personal library access | Approve in browser, paste callback into Pulso |
+| User authorization | Search and personal library access | Approve access in the browser on the same computer |
 
 Never enter a Client Secret; PKCE does not need one.
 
@@ -47,12 +47,16 @@ that arbitrary accounts can use the same application.
 
 When signed out, Search, Liked songs, Playlists, and Recently played show a
 sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to connect. Enter
-your public Client ID if the field is empty, then press Enter. Approve the
-requested access on Spotify's authorization page. The browser then redirects
-to the loopback address and may report that it cannot connect: Pulso intentionally
-has no callback HTTP server. Copy the entire URL from the address bar, paste it
-into Pulso's dialog, and press Enter. Keep this URL inside the local application;
-it contains a temporary authorization code and must not be posted in chat/issues.
+your public Client ID if the field is empty, then press Enter. Keep Pulso open
+and approve access in the browser on the same computer. The browser redirects
+to the local address above and tells you to return to Pulso. The terminal
+confirms when Spotify sign-in is complete.
+
+If your browser runs on another computer, paste the full return URL into
+Pulso's waiting dialog and press Enter. The URL contains a temporary code.
+
+Press **Esc** in Pulso to cancel while waiting for the browser. The sign-in
+attempt expires after five minutes. Start a fresh attempt with **Ctrl+L**.
 
 Tokens are stored privately and refreshed automatically. Reconnect with Ctrl+L
 if Spotify revokes the authorization. The requested scopes are read-only library,
@@ -91,6 +95,7 @@ shows concise errors without overwriting the terminal interface.
 | Audio not paired | Select Pulso once in Spotify's device picker. |
 | Search requires account | Ctrl+L and complete catalog authorization. |
 | Invalid redirect | Check the exact URI, including port and path, in app settings. |
+| Port 8898 is in use before the browser opens | Close the other sign-in attempt or free the port, then retry with Ctrl+L. |
 | Playlist 403 | Try a playlist you own or collaborate on. |
 | Rate limit | Wait for the displayed Retry-After period. |
 | Engine expired | Update Soloist from Spotify, then reopen Pulso. |

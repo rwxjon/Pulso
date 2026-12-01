@@ -10,7 +10,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before changing the product bo
 - Keep Spotify protocol and API details inside the catalog/player/provider modules, outside terminal drawing code.
 - Build on one Cargo package until a concrete need justifies a workspace split.
 - Keep the UI event loop separate from blocking network/audio work. Use the official catalog API for real search and library data.
-- Do not add a cloud backend, web UI, or persistent application server. OAuth currently uses a manually pasted PKCE callback and no HTTP listener.
+- Do not add a cloud backend, web UI, or persistent application server. Bind the temporary PKCE callback listener to IPv4 loopback only and close it when the sign-in attempt ends.
 - Never record service credentials or pass them in process arguments. Keep setup local.
 - Bind the unauthenticated Soloist control endpoint to loopback only.
 - Distinguish engine capabilities, configured preferences, delivered stream quality, and output quality.

@@ -25,7 +25,7 @@ use ratatui::{
 use serde_json::{Value, json};
 
 use crate::{
-    catalog::{self, Catalog, MediaItem, Page},
+    catalog::{self, AuthFlow, BrowserSignIn, Catalog, MediaItem, Page},
     config::Config,
     player::{self, Player},
 };
@@ -56,12 +56,10 @@ const TYPES: [(&str, &str); 4] = [
 
 enum CatalogRequest {
     Fetch { id: u64, url: String, append: bool },
-    BeginAuth(String),
-    CompleteAuth(String),
+    CompleteAuth { flow: AuthFlow, callback: String },
 }
 enum CatalogEvent {
     Page { id: u64, page: Page, append: bool },
-    AuthUrl(String),
     SignedIn,
     Error { id: Option<u64>, message: String },
 }
@@ -78,29 +76,17 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
                         .fetch(&url)
                         .map(|page| CatalogEvent::Page { id, page, append }),
                 ),
-                CatalogRequest::BeginAuth(client_id) => (
-                    None,
-                    catalog.begin_auth(client_id).map(CatalogEvent::AuthUrl),
-                ),
-                CatalogRequest::CompleteAuth(callback) => (
+                CatalogRequest::CompleteAuth { flow, callback } => (
                     None,
                     catalog
-                        .complete_auth(&callback)
+                        .complete_auth(flow, &callback)
                         .map(|()| CatalogEvent::SignedIn),
                 ),
             };
             match result {
                 Ok(event) => {
-                    let url = if let CatalogEvent::AuthUrl(ref url) = event {
-                        Some(url.clone())
-                    } else {
-                        None
-                    };
                     if events.send(event).is_err() {
                         break;
-                    }
-                    if let Some(url) = url {
-                        open_browser(&url);
                     }
                 }
                 Err(error) => {
@@ -120,13 +106,20 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
     (tx, rx)
 }
 
-fn open_browser(url: &str) {
-    let _ = Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+fn open_browser(url: &str) -> Receiver<bool> {
+    let url = url.to_owned();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let opened = Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        let _ = tx.send(opened);
+    });
+    rx
 }
 
 #[derive(Default)]
@@ -164,7 +157,13 @@ impl Input {
 enum Modal {
     Help,
     Client(Input),
-    Callback { input: Input, url: String },
+    Callback {
+        input: Input,
+        sign_in: Box<BrowserSignIn>,
+        browser: Receiver<bool>,
+    },
+    Exchanging,
+    SignInError(String),
     AudioKey(Input),
     Reference(Input),
 }
@@ -393,6 +392,50 @@ impl App {
             text: self.client_id.clone(),
         }));
     }
+    fn start_sign_in(&mut self, client_id: String) {
+        self.client_id = client_id.trim().to_owned();
+        self.modal = Some(match BrowserSignIn::start(&self.client_id) {
+            Ok(sign_in) => Modal::Callback {
+                browser: open_browser(&sign_in.flow.url),
+                sign_in: Box::new(sign_in),
+                input: Input::default(),
+            },
+            Err(error) => Modal::SignInError(format!("{error:#}")),
+        });
+    }
+
+    fn finish_sign_in(&mut self, callback: String) {
+        if let Some(Modal::Callback { sign_in, .. }) = self.modal.take() {
+            // Drop the loopback socket as soon as the callback is handed to the worker.
+            let request = CatalogRequest::CompleteAuth {
+                flow: sign_in.flow,
+                callback,
+            };
+            self.modal = Some(if self.catalog_tx.send(request).is_ok() {
+                Modal::Exchanging
+            } else {
+                Modal::SignInError("The catalog worker stopped. Reopen Pulso to sign in.".into())
+            });
+        }
+    }
+
+    fn poll_sign_in(&mut self) -> bool {
+        let Some(Modal::Callback {
+            sign_in, browser, ..
+        }) = &mut self.modal
+        else {
+            return false;
+        };
+        match sign_in.poll() {
+            Ok(Some(callback)) => self.finish_sign_in(callback),
+            Err(error) => self.modal = Some(Modal::SignInError(format!("{error:#}"))),
+            Ok(None) if matches!(browser.try_recv(), Ok(false)) => {
+                self.notice("Could not open your browser. Check the default browser and press Ctrl+O to retry.", true);
+            }
+            Ok(None) => return false,
+        }
+        true
+    }
     fn selected(&self) -> Option<MediaItem> {
         self.content.items.get(self.content.selected).cloned()
     }
@@ -465,36 +508,34 @@ impl App {
             return true;
         }
         if self.modal.is_some() {
+            if matches!(self.modal, Some(Modal::Exchanging)) {
+                return false;
+            }
             if key.code == KeyCode::Esc {
                 self.modal = None;
                 return false;
             }
             if ctrl && key.code == KeyCode::Char('o') {
-                if let Some(Modal::Callback { url, .. }) = &self.modal {
-                    let url = url.clone();
-                    thread::spawn(move || open_browser(&url));
+                if let Some(Modal::Callback {
+                    sign_in, browser, ..
+                }) = &mut self.modal
+                {
+                    *browser = open_browser(&sign_in.flow.url);
+                    self.notice("", false);
                 }
                 return false;
             }
             if key.code == KeyCode::Enter {
+                if let Some(Modal::Callback { input, .. }) = &mut self.modal {
+                    if !input.text.trim().is_empty() {
+                        let callback = std::mem::take(&mut input.text);
+                        self.finish_sign_in(callback);
+                    }
+                    return false;
+                }
                 match self.modal.take() {
-                    Some(Modal::Client(input)) => {
-                        self.client_id = input.text.trim().to_owned();
-                        let _ = self
-                            .catalog_tx
-                            .send(CatalogRequest::BeginAuth(self.client_id.clone()));
-                        self.notice("Opening Spotify sign-in…", false);
-                    }
-                    Some(Modal::Callback { input, url }) => {
-                        let _ = self
-                            .catalog_tx
-                            .send(CatalogRequest::CompleteAuth(input.text));
-                        self.modal = Some(Modal::Callback {
-                            input: Input::default(),
-                            url,
-                        });
-                        self.notice("Connecting your Spotify account…", false);
-                    }
+                    Some(Modal::Client(input)) => self.start_sign_in(input.text),
+                    Some(Modal::SignInError(_)) => self.login(),
                     Some(Modal::AudioKey(input)) => {
                         let _ = self.player.tx.send(player::Request::StoreKey(input.text));
                     }
@@ -608,16 +649,6 @@ impl App {
                     false,
                 );
             }
-            CatalogEvent::AuthUrl(url) => {
-                self.modal = Some(Modal::Callback {
-                    input: Input::default(),
-                    url,
-                });
-                self.notice(
-                    "Sign in in your browser, then paste the full callback URL here.",
-                    false,
-                );
-            }
             CatalogEvent::SignedIn => {
                 self.signed_in = true;
                 self.modal = None;
@@ -629,7 +660,13 @@ impl App {
                     self.navigate(self.nav);
                 }
             }
-            CatalogEvent::Error { id, message } if id.is_none() || id == Some(self.request_id) => {
+            CatalogEvent::Error { id: None, message } => {
+                self.modal = Some(Modal::SignInError(message));
+            }
+            CatalogEvent::Error {
+                id: Some(id),
+                message,
+            } if id == self.request_id => {
                 self.loading = false;
                 self.notice(message, true);
             }
@@ -713,6 +750,7 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
     let mut dirty = true;
     let mut last_draw = Instant::now();
     loop {
+        dirty |= app.poll_sign_in();
         while let Ok(event) = app.player.rx.try_recv() {
             app.player_event(event);
             dirty = true;
