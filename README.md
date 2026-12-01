@@ -38,12 +38,11 @@ redraws on changes and updates progress at two frames per second while playing.
 
 ## Spotify setup
 
-Spotify requires two separate authorizations:
-
-1. **Audio:** your Soloist API key. Enter it in **Settings → Shift+K**. On the first
-   run, select **Pulso** in Spotify's device picker once to pair the audio engine.
-2. **Search and library:** your Spotify Web API application's public Client ID.
-   Press **Ctrl+L** inside Pulso to connect it. No Client Secret is used.
+1. **Connect search and your library.** On first launch, Search shows a Spotify
+   sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to begin. Confirm
+   your Spotify Web API application's public Client ID.
+2. **Pair audio for playback.** If needed, enter your Soloist API key in
+   **Settings → Shift+K**. Select **Pulso** once in Spotify's device picker.
 
 Register this exact redirect URI in your Spotify application:
 
@@ -67,7 +66,7 @@ The Soloist key already saved by `pulso spotify setup` remains usable. See the
 | `1`–`6` | Search, liked songs, playlists, queue, recent, settings |
 | `Tab` | Switch sidebar / results |
 | `↑` / `↓`, `j` / `k` | Move selection |
-| `Enter` | Open collection / play track |
+| `Enter` | Start sign-in at the setup prompt, open a collection, or play a track |
 | `Ctrl+Enter` | Play selected collection where the terminal supports it |
 | `Backspace` | Previous collection |
 | `PageDown` | Move down / load the next page |

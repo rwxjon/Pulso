@@ -1,7 +1,7 @@
 use super::*;
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Layout},
+    layout::{Alignment, Constraint, Flex, Layout},
     style::{Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{
@@ -21,6 +21,9 @@ fn panel(title: &str) -> Block<'_> {
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    app.setup_button = Rect::default();
+    app.list_rect = Rect::default();
+    app.sidebar_rect = Rect::default();
     frame.render_widget(
         Block::default().style(Style::default().bg(BG).fg(TEXT)),
         area,
@@ -60,16 +63,16 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         ]),
         head[0],
     );
-    let status = if app.playback.logged_in {
-        "● AUDIO READY"
+    let (provider, status) = if app.playback.logged_in {
+        ("SPOTIFY", "● AUDIO READY")
     } else if app.playback.connected {
-        "◌ PAIR AUDIO ONCE"
+        ("SPOTIFY · PAIR AUDIO", "Select Pulso in Spotify")
     } else {
-        "◌ AUDIO CONNECTING"
+        ("SPOTIFY", "◌ AUDIO CONNECTING")
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from("SPOTIFY").fg(GREEN).bold(),
+            Line::from(provider).fg(GREEN).bold(),
             Line::from(status).fg(MUTED),
         ])
         .alignment(Alignment::Right),
@@ -86,23 +89,37 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         &app.message
     };
+    let shortcuts = if app.needs_catalog_setup() {
+        vec![
+            Span::styled(" Ctrl+L ", Style::default().bg(ACTIVE).fg(GREEN).bold()),
+            Span::raw(" set up Spotify   "),
+            Span::styled("Tab", Style::default().fg(GREEN)),
+            Span::raw(" navigate   "),
+            Span::styled("?", Style::default().fg(GREEN)),
+            Span::raw(" help   "),
+            Span::styled("q", Style::default().fg(GREEN)),
+            Span::raw(" quit"),
+        ]
+    } else {
+        vec![
+            Span::styled(" / ", Style::default().fg(GREEN)),
+            Span::raw("search  "),
+            Span::styled("Space", Style::default().fg(GREEN)),
+            Span::raw(" play/pause  "),
+            Span::styled("Enter", Style::default().fg(GREEN)),
+            Span::raw(" open/play  "),
+            Span::styled("Tab", Style::default().fg(GREEN)),
+            Span::raw(" navigate  "),
+            Span::styled("?", Style::default().fg(GREEN)),
+            Span::raw(" help  "),
+            Span::styled("q", Style::default().fg(GREEN)),
+            Span::raw(" quit"),
+        ]
+    };
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(message).fg(if app.error { RED } else { MUTED }),
-            Line::from(vec![
-                Span::styled(" / ", Style::default().fg(GREEN)),
-                Span::raw("search  "),
-                Span::styled("Space", Style::default().fg(GREEN)),
-                Span::raw(" play/pause  "),
-                Span::styled("Enter", Style::default().fg(GREEN)),
-                Span::raw(" open/play  "),
-                Span::styled("Tab", Style::default().fg(GREEN)),
-                Span::raw(" navigate  "),
-                Span::styled("?", Style::default().fg(GREEN)),
-                Span::raw(" help  "),
-                Span::styled("q", Style::default().fg(GREEN)),
-                Span::raw(" quit"),
-            ]),
+            Line::from(shortcuts),
         ]),
         rows[3],
     );
@@ -167,6 +184,10 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.needs_catalog_setup() {
+        draw_catalog_setup(frame, app, area);
+        return;
+    }
     if app.nav == 5 {
         draw_settings(frame, app, area);
         return;
@@ -232,16 +253,6 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
                 vec![
                     "Fetching your music…",
                     "You can keep using playback controls.",
-                ],
-            )
-        } else if !app.signed_in && app.nav != 3 {
-            (
-                "Your music starts here",
-                vec![
-                    "Connect Spotify to search and browse your library.",
-                    "Ctrl+L  Connect account",
-                    "",
-                    "Soloist handles audio. Your Spotify app authorizes the catalog once.",
                 ],
             )
         } else if app.nav == 0 && app.search.text.is_empty() {
@@ -347,6 +358,42 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
         list,
         &mut app.table,
     );
+}
+
+fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
+    let block = panel(" ACCOUNT SETUP ").border_style(Style::default().fg(GREEN));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .flex(Flex::Center)
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new("Set up Spotify").centered().fg(TEXT).bold(),
+        rows[0],
+    );
+    frame.render_widget(
+        Paragraph::new("Sign in once for search and your library.")
+            .centered()
+            .fg(MUTED),
+        rows[1],
+    );
+    let action = Line::from(vec![
+        Span::styled(" Enter / Ctrl+L ", Style::default().bg(GREEN).fg(BG).bold()),
+        Span::styled(
+            " Connect Spotify ",
+            Style::default().bg(ACTIVE).fg(GREEN).bold(),
+        ),
+    ]);
+    let [button] = Layout::horizontal([Constraint::Length(action.width() as u16)])
+        .flex(Flex::Center)
+        .areas(rows[3]);
+    frame.render_widget(action, button);
+    app.setup_button = button;
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
