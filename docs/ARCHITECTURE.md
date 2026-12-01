@@ -4,8 +4,8 @@
 
 Pulso is an interactive terminal music player. Running `pulso` opens a full-screen
 interface with navigation, search, library views, a queue, and playback controls.
-Shell subcommands are secondary automation utilities. There is no web frontend,
-cloud backend, application HTTP server, or required user-managed daemon.
+Shell subcommands are secondary automation utilities. The TUI manages the audio
+helper and the temporary OAuth callback listener.
 
 ## Runtime
 
@@ -14,6 +14,7 @@ flowchart LR
     User[Keyboard / mouse] --> TUI[Ratatui terminal UI]
     TUI --> Catalog[Catalog worker]
     Catalog --> API[Spotify Web API · HTTPS / PKCE]
+    Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
     Player --> IPC[Local engine control connection]
     IPC --> Engine[Spotify Soloist child process]
@@ -24,8 +25,9 @@ One Cargo package contains the UI, data models, workers, and provider code. No
 async runtime is required. Standard channels pass requests and responses between
 the UI and two background worker threads.
 
-The UI draws only when dirty or when playback progress advances. Network calls
-have bounded timeouts and never run in the event/render loop. Catalog request IDs
+The UI draws only when dirty or when playback progress advances. The event loop
+polls the local callback socket without blocking during sign-in. Spotify HTTPS
+requests run on the catalog worker with bounded timeouts. Catalog request IDs
 prevent a late response from replacing a newer search or another library view.
 
 ## Modules
@@ -53,9 +55,7 @@ already saved credentials and a 256 MiB cache. Logs go to a private cache file,
 not over the terminal screen. Errors appear in the player's status area.
 
 Soloist exposes a local WebSocket for IPC, bound to loopback with an OS-assigned
-port. This is the official engine's control surface, not a hosted application
-server. Pulso never exposes a public listener. The UI does not start an HTTP
-listener, install a service, or ask the user to keep a second terminal running.
+port. The audio worker uses this connection to control the engine.
 
 The worker retains the actual `Child` handle for an engine it starts. On exit it
 closes that engine gracefully, with a bounded termination fallback. It never
@@ -72,12 +72,12 @@ The Soloist API key authorizes audio; it does not authorize search/library APIs.
 The catalog uses a separate public Spotify application Client ID and user OAuth
 PKCE. No Client Secret is needed or accepted.
 
-`Ctrl+L` opens the account dialog. The worker generates a random verifier/state,
-opens Spotify's authorization page, and waits for the user to paste the full
-redirect URL into the terminal. Pulso verifies the exact callback origin, port,
-path, state, and unique authorization code before exchanging it over HTTPS.
-There is no callback HTTP server. The browser connection-error page after the
-local redirect is expected in this flow.
+`Ctrl+L` opens the account dialog. Before opening Spotify's authorization page,
+Pulso generates a random PKCE verifier and state and binds a temporary listener
+at `127.0.0.1:8898`. The browser redirects to `/callback` after authorization.
+Pulso validates the callback origin, port, path, state, and authorization code
+and exchanges the code over HTTPS. The listener closes once it receives the
+matching callback, when the user cancels or exits, or after five minutes.
 
 The Client ID is persisted separately from tokens. Token files use mode 0600 and
 atomic replacement. Refresh tokens are retained when Spotify does not rotate
@@ -91,8 +91,8 @@ or collaborate on; show this as an API limitation, not an empty success.
 
 ## Terminal behavior
 
-The UI has explicit input modes: normal navigation, search entry, account setup,
-callback entry, hidden audio-key entry, reference entry, and help. Typing `q` in
+The UI has explicit input modes for normal navigation, search entry, account setup,
+browser authorization, hidden audio-key entry, reference entry, and help. Typing `q` in
 an input does not quit. Paste is bracketed and control characters are removed.
 Unicode text is not split with byte indices.
 

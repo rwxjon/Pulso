@@ -40,7 +40,8 @@ redraws on changes and updates progress at two frames per second while playing.
 
 1. **Connect search and your library.** On first launch, Search shows a Spotify
    sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to begin. Confirm
-   your Spotify Web API application's public Client ID.
+   your Spotify Web API application's public Client ID, approve access in the
+   browser on the same computer, then return to Pulso.
 2. **Pair audio for playback.** If needed, enter your Soloist API key in
    **Settings → Shift+K**. Select **Pulso** once in Spotify's device picker.
 
@@ -50,10 +51,8 @@ Register this exact redirect URI in your Spotify application:
 http://127.0.0.1:8898/callback
 ```
 
-Pulso uses PKCE and does not start an HTTP callback server. After browser approval,
-the local redirect may show a connection error. Copy the full address-bar URL,
-paste it into Pulso's sign-in dialog, and press Enter. This is a one-time account
-setup; subsequent sessions refresh their tokens automatically.
+Pulso receives the browser's redirect automatically on that local address and
+confirms sign-in in the terminal. It refreshes your session on later launches.
 
 The Soloist key already saved by `pulso spotify setup` remains usable. See the
 [full Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
