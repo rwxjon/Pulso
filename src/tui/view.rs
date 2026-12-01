@@ -475,7 +475,12 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         })
         .fg(GREEN)
         .bold(),
-        Line::from("  e       Connect or retry audio").fg(TEXT),
+        Line::from(if soloist {
+            "  e       Restart Soloist"
+        } else {
+            "  e       Connect or retry audio"
+        })
+        .fg(TEXT),
         Line::from(if soloist {
             "  Shift+K Save the Soloist API key"
         } else {

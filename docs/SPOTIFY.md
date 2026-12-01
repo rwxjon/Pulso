@@ -92,8 +92,9 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Pulso does not appear in the web player's Connect menu | Pair first from the Spotify mobile app on the same Wi-Fi. |
 | Pulso does not appear in the mobile app | Keep Pulso open, check both devices are on the same network, and allow local-network access for Spotify on iOS. |
 | Soloist needs a key | Open Settings (6) and press Shift+K. |
+| Spotify refused pairing (`session_access_denied`) | Try a current [Soloist API key](https://developer.spotify.com/dashboard/soloist) from your Premium account. The maintainer recovered by generating a new key after creating the Web API app. Save it with Shift+K in Settings (6), then pair again. |
 | Librespot requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
-| Audio connection failed | Open Settings (6) and press e to retry. |
+| Audio connection failed | Open Settings (6) and press e to retry. With Soloist this restarts the running engine and reuses its saved session. |
 | Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
 | Spotify did not return the audio key in time | Check the network connection and retry the track. |
 | Spotify did not offer a supported audio format | Try another Spotify track. |

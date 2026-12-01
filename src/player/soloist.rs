@@ -1,6 +1,8 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     net::{IpAddr, SocketAddr, TcpStream},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -75,6 +77,103 @@ impl Drop for Engine {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PairingFailure {
+    LoginFailed,
+    AccessDenied,
+}
+
+impl PairingFailure {
+    fn from_line(line: &[u8]) -> Option<Self> {
+        let line = std::str::from_utf8(line).ok()?;
+        if line.contains("session_access_denied") {
+            Some(Self::AccessDenied)
+        } else if line.contains("login failed: make sure")
+            || line.contains("login failed while API key is configured")
+            || line.contains("Auth code grant failed")
+        {
+            Some(Self::LoginFailed)
+        } else {
+            None
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::LoginFailed => {
+                "Spotify pairing failed. Retry with e or update the Soloist key with Shift+K in Settings (6)."
+            }
+            Self::AccessDenied => {
+                "Spotify refused pairing (session_access_denied). Try a fresh Soloist key with Shift+K in Settings (6)."
+            }
+        }
+    }
+}
+
+struct PairingDiagnostics {
+    stream: UnixStream,
+    line: Vec<u8>,
+    truncated: bool,
+    reported: Option<PairingFailure>,
+}
+
+impl PairingDiagnostics {
+    fn capture() -> io::Result<(Self, Stdio, Stdio)> {
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        let stderr = Stdio::from(OwnedFd::from(writer.try_clone()?));
+        let stdout = Stdio::from(OwnedFd::from(writer));
+        Ok((
+            Self {
+                stream: reader,
+                line: Vec::new(),
+                truncated: false,
+                reported: None,
+            },
+            stdout,
+            stderr,
+        ))
+    }
+
+    fn poll(&mut self, logged_in: bool, events: &async_mpsc::UnboundedSender<Event>) {
+        if logged_in {
+            self.reported = None;
+        }
+        let mut buffer = [0; 4096];
+        let mut issue = None;
+        // Bound each drain to keep playback responsive even if a child logs heavily.
+        for _ in 0..4 {
+            let Ok(size) = self.stream.read(&mut buffer) else {
+                break;
+            };
+            if size == 0 {
+                break;
+            }
+            for chunk in buffer[..size].split_inclusive(|byte| *byte == b'\n') {
+                if self.line.len() + chunk.len() > buffer.len() {
+                    self.truncated = true;
+                }
+                if !self.truncated {
+                    self.line.extend_from_slice(chunk);
+                }
+                if chunk.ends_with(b"\n") {
+                    if !self.truncated && !logged_in {
+                        issue = issue.max(PairingFailure::from_line(&self.line));
+                    }
+                    self.line.clear();
+                    self.truncated = false;
+                }
+            }
+        }
+        if let Some(issue) = issue
+            && self.reported.is_none_or(|previous| issue > previous)
+        {
+            self.reported = Some(issue);
+            let _ = events.send(Event::PairingFailure(issue.message()));
+        }
+    }
+}
+
 fn run(
     config: Config,
     requests: Receiver<Request>,
@@ -85,12 +184,14 @@ fn run(
         "Soloist needs an API key. Open Settings (6) and press Shift+K.",
     );
     let provider = SpotifyProvider { config };
+    let (mut diagnostics, stdout, stderr) =
+        PairingDiagnostics::capture().context("Could not read Soloist diagnostics")?;
     let mut child = Engine(
         provider
             .engine_command(DEVICE_NAME, None, 256, false)?
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .spawn()
             .context("Could not start Spotify Soloist. Install Soloist 1.4+ or check its path")?,
     );
@@ -108,7 +209,7 @@ fn run(
             );
         }
         if let Ok(socket) = connect(&provider.config, child.0.id()) {
-            return serve(socket, requests, events);
+            return serve(socket, requests, events, &mut diagnostics);
         }
         ensure!(
             Instant::now() < deadline,
@@ -162,12 +263,14 @@ fn serve(
     mut ws: WebSocket<TcpStream>,
     requests: Receiver<Request>,
     events: &async_mpsc::UnboundedSender<Event>,
+    diagnostics: &mut PairingDiagnostics,
 ) -> Result<()> {
     let mut logged_in = false;
     let mut active = false;
     let mut pending_play: Option<(Value, Instant)> = None;
     let mut last_auth_query = Instant::now();
     loop {
+        diagnostics.poll(logged_in, events);
         loop {
             match requests.try_recv() {
                 Ok(Request::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
@@ -276,7 +379,46 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn pairing_diagnostics_report_the_primary_failure_once() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut diagnostics = PairingDiagnostics {
+            stream: reader,
+            line: Vec::new(),
+            truncated: false,
+            reported: None,
+        };
+        let (events, mut rx) = async_mpsc::unbounded_channel();
+
+        writer
+            .write_all(b"private account details\nAuth code grant failed, error: session_ac")
+            .unwrap();
+        diagnostics.poll(false, &events);
+        assert!(rx.try_recv().is_err());
+        writer
+            .write_all(b"cess_denied\nlogin failed: make sure the API key is valid\n")
+            .unwrap();
+        diagnostics.poll(false, &events);
+        assert!(matches!(rx.try_recv(),
+            Ok(Event::PairingFailure(message)) if message == PairingFailure::AccessDenied.message()
+        ));
+        assert!(rx.try_recv().is_err());
+
+        writer
+            .write_all(b"Auth code grant failed, error: session_auth_info_not_found\n")
+            .unwrap();
+        diagnostics.poll(false, &events);
+        assert!(rx.try_recv().is_err());
+        writer
+            .write_all(b"Auth code grant failed, error: session_access_denied\n")
+            .unwrap();
+        diagnostics.poll(true, &events);
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn waits_for_activation_and_dispatches_transport_commands() {
@@ -333,7 +475,8 @@ mod tests {
         let (socket, _) = tungstenite::client::client(format!("ws://{addr}"), stream).unwrap();
         let (tx, requests) = mpsc::channel();
         let (events, mut rx) = async_mpsc::unbounded_channel();
-        let task = thread::spawn(move || serve(socket, requests, &events));
+        let (mut diagnostics, _stdout, _stderr) = PairingDiagnostics::capture().unwrap();
+        let task = thread::spawn(move || serve(socket, requests, &events, &mut diagnostics));
         seen_ready.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(rx.blocking_recv(), Some(Event::Message(v)) if v["logged_in"] == true));
         tx.send(Request::Control(json!({"command":"play","uri":"spotify:track:example","collection":"spotify:album:example"}))).unwrap();

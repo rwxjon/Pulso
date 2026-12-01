@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "A lightweight terminal music player, starting with Spotify"
 license = "MIT"

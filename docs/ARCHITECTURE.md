@@ -60,6 +60,9 @@ The worker owns its child process and uses its loopback WebSocket. Soloist
 restores its saved Spotify session on launch. Pulso closes the child when it
 exits or switches to local audio. Player events drive the now-playing display
 and progress. Commands are handled asynchronously.
+Settings can restart the managed child. Pulso reads its console output through a
+local socket and converts recognized pairing failures into fixed messages.
+Raw output is discarded.
 
 Soloist accepts a single URI for each play request. Pressing Enter plays the
 selected track. Ctrl+Enter sends the collection URI and starts at the beginning.
