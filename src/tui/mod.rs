@@ -60,26 +60,16 @@ enum CatalogRequest {
     CompleteAuth(String),
 }
 enum CatalogEvent {
-    Ready { signed_in: bool, client_id: String },
     Page { id: u64, page: Page, append: bool },
     AuthUrl(String),
     SignedIn,
     Error { id: Option<u64>, message: String },
 }
 
-fn catalog_worker(
-    config: &Config,
-    client_id: Option<String>,
-) -> (Sender<CatalogRequest>, Receiver<CatalogEvent>) {
+fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<CatalogEvent>) {
     let (tx, requests) = mpsc::channel();
     let (events, rx) = mpsc::channel();
-    let dir = config.data_dir.clone();
     thread::spawn(move || {
-        let mut catalog = Catalog::new(dir, client_id);
-        let _ = events.send(CatalogEvent::Ready {
-            signed_in: catalog.signed_in(),
-            client_id: catalog.client_id.clone(),
-        });
         for request in requests {
             let (id, result) = match request {
                 CatalogRequest::Fetch { id, url, append } => (
@@ -291,10 +281,16 @@ struct App {
     player: Player,
     list_rect: Rect,
     sidebar_rect: Rect,
+    setup_button: Rect,
 }
 
 impl App {
-    fn new(player: Player, catalog_tx: Sender<CatalogRequest>) -> Self {
+    fn new(
+        player: Player,
+        catalog_tx: Sender<CatalogRequest>,
+        client_id: String,
+        signed_in: bool,
+    ) -> Self {
         Self {
             nav: 0,
             nav_cursor: 0,
@@ -308,23 +304,30 @@ impl App {
             modal: None,
             playback: Playback::default(),
             queue: Vec::new(),
-            client_id: String::new(),
-            signed_in: false,
+            client_id,
+            signed_in,
             loading: false,
             request_id: 0,
-            message: "Welcome to Pulso. / search · Ctrl+L connect Spotify · ? shortcuts".into(),
+            message: String::new(),
             error: false,
             catalog_tx,
             player,
             list_rect: Rect::default(),
             sidebar_rect: Rect::default(),
+            setup_button: Rect::default(),
         }
+    }
+    fn needs_catalog_setup(&self) -> bool {
+        !self.signed_in && matches!(self.nav, 0 | 1 | 2 | 4)
     }
     fn notice(&mut self, message: impl Into<String>, error: bool) {
         self.message = message.into();
         self.error = error;
     }
     fn fetch(&mut self, url: String, append: bool) {
+        if !self.signed_in {
+            return;
+        }
         self.request_id += 1;
         self.loading = true;
         if !append {
@@ -384,6 +387,8 @@ impl App {
         }
     }
     fn login(&mut self) {
+        self.search_edit = false;
+        self.notice("", false);
         self.modal = Some(Modal::Client(Input {
             text: self.client_id.clone(),
         }));
@@ -515,6 +520,10 @@ impl App {
             }
             return false;
         }
+        if ctrl && key.code == KeyCode::Char('l') {
+            self.login();
+            return false;
+        }
         if self.search_edit {
             match key.code {
                 KeyCode::Esc => self.search_edit = false,
@@ -528,9 +537,13 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Char('l') if ctrl => self.login(),
             KeyCode::Char('o') if ctrl => self.modal = Some(Modal::Reference(Input::default())),
-            KeyCode::Char('/') => { self.nav = 0; self.nav_cursor = 0; self.search_edit = true; self.sidebar_focus = false; }
+            KeyCode::Char('/') => {
+                self.nav = 0;
+                self.nav_cursor = 0;
+                self.sidebar_focus = false;
+                if self.signed_in { self.search_edit = true; } else { self.login(); }
+            }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Tab | KeyCode::BackTab => self.sidebar_focus = !self.sidebar_focus,
             KeyCode::Char(c @ '1'..='6') => self.navigate((c as u8 - b'1') as usize),
@@ -544,6 +557,7 @@ impl App {
                 else { self.move_selection(10); }
             }
             KeyCode::Enter if self.sidebar_focus => self.navigate(self.nav_cursor),
+            KeyCode::Enter if self.needs_catalog_setup() => self.login(),
             KeyCode::Enter => self.open(ctrl),
             KeyCode::Backspace | KeyCode::Esc => self.back(),
             KeyCode::Char(' ') => self.player.command(if self.playback.playing {"pause"} else {"play"}, json!({})),
@@ -561,7 +575,7 @@ impl App {
             }
             KeyCode::Char('r') if ctrl => { if let Some(url) = self.content.source.clone() { self.fetch(url, false); } }
             KeyCode::Char('a') => { if let Some(item) = self.selected().filter(|i| i.kind == "track") { self.player.command("add_to_queue", json!({"uri":item.uri})); self.notice(format!("Adding {} to queue…", item.title), false); } }
-            KeyCode::Char('[') | KeyCode::Char(']') if self.nav == 0 => {
+            KeyCode::Char('[') | KeyCode::Char(']') if self.nav == 0 && self.signed_in => {
                 self.search_type = (self.search_type + if key.code == KeyCode::Char(']') {1} else {3}) % TYPES.len();
                 self.search();
             }
@@ -573,13 +587,6 @@ impl App {
     }
     fn catalog_event(&mut self, event: CatalogEvent) {
         match event {
-            CatalogEvent::Ready {
-                signed_in,
-                client_id,
-            } => {
-                self.signed_in = signed_in;
-                self.client_id = client_id;
-            }
             CatalogEvent::Page { id, page, append } if id == self.request_id => {
                 self.loading = false;
                 if append {
@@ -687,7 +694,10 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The interactive player needs a terminal. Run `pulso` in your terminal, or use `pulso --help` for shell commands"
     );
-    let (catalog_tx, catalog_rx) = catalog_worker(&config, client_id);
+    let catalog = Catalog::new(config.data_dir.clone(), client_id);
+    let client_id = catalog.client_id.clone();
+    let signed_in = catalog.signed_in();
+    let (catalog_tx, catalog_rx) = catalog_worker(catalog);
     let player = Player::spawn(config);
     enable_raw_mode()?;
     let _guard = TerminalGuard;
@@ -699,7 +709,7 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
         Hide
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::new(player, catalog_tx);
+    let mut app = App::new(player, catalog_tx, client_id, signed_in);
     let mut dirty = true;
     let mut last_draw = Instant::now();
     loop {
@@ -737,7 +747,9 @@ pub fn run(config: Config, client_id: Option<String>) -> Result<()> {
                         MouseEventKind::ScrollUp => app.move_selection(-3),
                         MouseEventKind::Down(event::MouseButton::Left) => {
                             let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-                            if app.sidebar_rect.contains(point) {
+                            if app.needs_catalog_setup() && app.setup_button.contains(point) {
+                                app.login();
+                            } else if app.sidebar_rect.contains(point) {
                                 let index =
                                     mouse.row.saturating_sub(app.sidebar_rect.y) as usize / 2;
                                 if index < NAV.len() {
@@ -770,7 +782,83 @@ mod tests {
 
     fn test_app() -> App {
         let (tx, _) = mpsc::channel();
-        App::new(Player::fake(), tx)
+        App::new(Player::fake(), tx, String::new(), false)
+    }
+
+    fn screen_text(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn setup_shortcuts_stay_visible_on_compact_catalog_screens() {
+        let mut app = test_app();
+        for nav in [0, 1, 2, 4] {
+            app.navigate(nav);
+            app.player_event(player::Event::Notice("Spotify audio connected".into()));
+            for (width, height) in [(72, 22), (80, 24)] {
+                let screen = screen_text(&mut app, width, height);
+                assert!(screen.contains("Set up Spotify"), "{screen}");
+                assert!(screen.contains("Enter / Ctrl+L"), "{screen}");
+            }
+        }
+        for nav in [3, 5] {
+            app.navigate(nav);
+            assert!(!screen_text(&mut app, 80, 24).contains("Set up Spotify"));
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.modal.is_none());
+        }
+    }
+
+    #[test]
+    fn setup_keys_open_the_saved_client_and_escape_returns_to_the_catalog() {
+        let (tx, _) = mpsc::channel();
+        let mut app = App::new(Player::fake(), tx, "saved-client".into(), false);
+        for (code, modifiers) in [
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('l'), KeyModifiers::CONTROL),
+            (KeyCode::Char('/'), KeyModifiers::NONE),
+        ] {
+            app.key(KeyEvent::new(code, modifiers));
+            assert!(
+                matches!(&app.modal, Some(Modal::Client(input)) if input.text == "saved-client")
+            );
+            app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(app.modal.is_none());
+        }
+    }
+
+    #[test]
+    fn sign_in_unlocks_and_loads_the_selected_library_view() {
+        let mut app = test_app();
+        let (tx, requests) = mpsc::channel();
+        app.catalog_tx = tx;
+        app.search.text = "song".into();
+        for nav in [0, 1, 4, 2] {
+            app.navigate(nav);
+        }
+        assert!(matches!(
+            requests.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        app.catalog_event(CatalogEvent::SignedIn);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(CatalogRequest::Fetch { url, append: false, .. })
+                if url.contains("/me/playlists")
+        ));
+        assert!(!screen_text(&mut app, 72, 22).contains("Set up Spotify"));
+        app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(app.search_edit);
     }
 
     #[test]

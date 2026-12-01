@@ -8,7 +8,7 @@ and personal library data. The audio key you already saved remains valid.
 | Credential | Purpose | Where to enter it |
 | --- | --- | --- |
 | Soloist API key | Official playback engine | Settings (6), then Shift+K |
-| Web API Client ID | Catalog OAuth application identity | Ctrl+L |
+| Web API Client ID | Catalog OAuth application identity | Enter on the sign-in prompt, or Ctrl+L |
 | User authorization | Search and personal library access | Approve in browser, paste callback into Pulso |
 
 Never enter a Client Secret; PKCE does not need one.
@@ -45,8 +45,10 @@ in Spotify's development-mode settings. Public application distribution has
 separate Spotify access requirements; a working developer account is not proof
 that arbitrary accounts can use the same application.
 
-Inside Pulso, press Ctrl+L. Enter the public Client ID and press Enter. Approve
-the requested access on Spotify's authorization page. The browser then redirects
+When signed out, Search, Liked songs, Playlists, and Recently played show a
+sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to connect. Enter
+your public Client ID if the field is empty, then press Enter. Approve the
+requested access on Spotify's authorization page. The browser then redirects
 to the loopback address and may report that it cannot connect: Pulso intentionally
 has no callback HTTP server. Copy the entire URL from the address bar, paste it
 into Pulso's dialog, and press Enter. Keep this URL inside the local application;
