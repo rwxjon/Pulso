@@ -23,7 +23,8 @@ the audio output inside the terminal process.
 
 - **Search:** tracks, albums, artists, and playlists; open collections and play results.
 - **Liked songs, playlists, recently played:** your real Spotify library, with pagination.
-- **Queue:** upcoming tracks, with a shortcut to add a selected song.
+- **Queue:** upcoming tracks in playback order. Add a song with `a` or skip to
+  the next queued track with `n`.
 - **Now playing:** title, artist, album, elapsed time, progress, volume, shuffle, and repeat.
 - **Settings:** connect the catalog, authorize playback, and retry audio.
 - **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.

@@ -49,9 +49,11 @@ write access to your library.
 
 ## Playback and quality
 
-Search with `/`, press Enter to submit, navigate the results, and press Enter to
-play a track or open a collection. Use `a` to enqueue a selected track. Press `?`
-for the complete control list. Playlist-item access can return 403 for playlists
+Search with `/` and press Enter to submit. Open an album or playlist and press
+Enter on a track to start the collection from that selection. Press `a` to add
+a track to the manual queue. Pulso plays those tracks next, then continues the
+collection. Open Queue (4) to see the upcoming order and press `n` to advance.
+Press `?` for the complete control list. Playlist-item access can return 403 for playlists
 you do not own or collaborate on under Spotify's current API rules.
 
 The native engine requests 320 kbps lossy playback on Spotify Premium and
