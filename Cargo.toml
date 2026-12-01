@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
+log = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

@@ -325,6 +325,7 @@ struct App {
     streaming_authorized: bool,
     pending_play: Option<PlaySelection>,
     audio_error: Option<String>,
+    track_error: Option<&'static str>,
     local_folder: PathBuf,
     local_entries: Vec<local::Entry>,
     local_active: bool,
@@ -369,6 +370,7 @@ impl App {
             streaming_authorized: false,
             pending_play: None,
             audio_error: None,
+            track_error: None,
             local_folder: default_music_folder(),
             local_entries: Vec::new(),
             local_active: false,
@@ -390,6 +392,15 @@ impl App {
     }
     fn needs_catalog_setup(&self) -> bool {
         !self.signed_in && matches!(self.nav, 0 | 1 | 2 | 4)
+    }
+
+    fn audio_problem(&self) -> Option<&str> {
+        self.audio_error.as_deref().or(self.track_error)
+    }
+
+    fn clear_audio_problem(&mut self) {
+        self.audio_error = None;
+        self.track_error = None;
     }
     fn notice(&mut self, message: impl Into<String>, error: bool) {
         self.message = message.into();
@@ -473,7 +484,7 @@ impl App {
         self.local_active = true;
         self.local_id += 1;
         self.local_format.clear();
-        self.audio_error = None;
+        self.clear_audio_problem();
         self.pending_play = None;
         self.playback = Playback {
             buffering: true,
@@ -588,7 +599,7 @@ impl App {
     }
     fn play(&mut self, selection: PlaySelection) {
         self.use_spotify();
-        self.audio_error = None;
+        self.clear_audio_problem();
         if !self.playback.logged_in {
             self.pending_play = Some(selection);
             if self.streaming_authorized {
@@ -616,7 +627,7 @@ impl App {
         if let Some(item) = self.selected() {
             if self.nav == 3 && !force_play {
                 if self.content.selected == 0 {
-                    self.audio_error = None;
+                    self.clear_audio_problem();
                     self.player.command("skip_next", json!({}));
                 } else {
                     self.notice(
@@ -827,7 +838,10 @@ impl App {
                 },
                 json!({}),
             ),
-            KeyCode::Char('n') if !self.local_active => self.player.command("skip_next", json!({})),
+            KeyCode::Char('n') if !self.local_active => {
+                self.clear_audio_problem();
+                self.player.command("skip_next", json!({}));
+            }
             KeyCode::Char('p') if self.local_active => {
                 self.player.command("seek", json!({"position_ms":0}))
             }
@@ -890,7 +904,7 @@ impl App {
                 self.search();
             }
             KeyCode::Char('e') if self.nav == 5 => {
-                self.audio_error = None;
+                self.clear_audio_problem();
                 if self.streaming_authorized {
                     self.use_spotify();
                     let _ = self.player.tx.send(player::Request::Retry);
@@ -900,7 +914,7 @@ impl App {
                 }
             }
             KeyCode::Char('A') if self.nav == 5 => {
-                self.audio_error = None;
+                self.clear_audio_problem();
                 self.modal = Some(Modal::AudioSignIn);
             }
             _ => {}
@@ -992,7 +1006,7 @@ impl App {
             CatalogEvent::AudioAuthorized(token) => {
                 self.use_spotify();
                 self.modal = None;
-                self.audio_error = None;
+                self.clear_audio_problem();
                 self.notice("Connecting Spotify audio…", false);
                 let _ = self.player.tx.send(player::Request::Connect(token));
             }
@@ -1050,9 +1064,12 @@ impl App {
             _ if self.local_active => {}
             player::Event::Message(value) => {
                 self.playback.event(&value);
+                if value["type"] == "playback_state" && self.playback.playing {
+                    self.track_error = None;
+                }
                 if value["type"] == "auth_state" && self.playback.logged_in {
                     self.streaming_authorized = true;
-                    self.audio_error = None;
+                    self.clear_audio_problem();
                     if let Some(item) = self.pending_play.take() {
                         self.play(item);
                     }
@@ -1102,6 +1119,7 @@ impl App {
                 self.notice(message, false);
             }
             player::Event::Error(message) => self.audio_error = Some(message),
+            player::Event::TrackFailure(message) => self.track_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();
                 self.pending_play = None;
