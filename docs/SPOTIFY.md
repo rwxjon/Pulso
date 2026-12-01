@@ -72,7 +72,9 @@ lives in the private `native` directory. The audio cache defaults to
 | Search requires authorization | Press Ctrl+L to authorize the catalog. |
 | Playback requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
 | Audio connection failed | Open Settings (6) and press e to retry. |
-| Spotify cannot load tracks | Check Spotify Premium status and [librespot's playback compatibility notice](https://github.com/librespot-org/librespot#readme). |
+| Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
+| Spotify did not return the audio key in time | Check the network connection and retry the track. |
+| Spotify did not offer a supported audio format | Try another Spotify track. |
 | Playback starts silently | Check the default sound output and the PulseAudio or PipeWire-Pulse session. |
 | Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for audio. |
 | Playlist 403 | Try a playlist you own or collaborate on. |

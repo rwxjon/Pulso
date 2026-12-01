@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use std::{
     collections::HashMap,
     fs::DirBuilder,
@@ -40,6 +42,7 @@ pub enum Event {
     Message(Value),
     Notice(String),
     Error(String),
+    TrackFailure(&'static str),
     Disconnected,
     Local { id: u64, update: local::Update },
 }
@@ -67,6 +70,7 @@ impl Player {
     }
 
     pub fn spawn(config: Config, start_spotify: bool) -> Self {
+        diagnostics::install();
         let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
@@ -113,6 +117,7 @@ struct NativePlayer {
     state: Value,
     queue: Vec<QueueTrack>,
     queued_metadata: HashMap<String, QueuedTrack>,
+    loading_track: Option<(u64, SpotifyUri)>,
 }
 
 struct QueuedTrack {
@@ -122,6 +127,7 @@ struct QueuedTrack {
 
 impl NativePlayer {
     async fn connect(config: Config, token: Option<String>, events: Sender<Event>) -> Result<Self> {
+        diagnostics::reset();
         let data = config.data_dir.join("native");
         let audio = config.cache_dir.join("native");
         DirBuilder::new()
@@ -196,11 +202,13 @@ impl NativePlayer {
             state: json!({"type":"playback_state","status":"stopped","volume":percent(initial_volume),"is_active":true}),
             queue: Vec::new(),
             queued_metadata: HashMap::new(),
+            loading_track: None,
         })
     }
 
     fn load(&self, uri: &str, collection: Option<&str>) -> Result<()> {
         let request = load_request(uri, collection)?;
+        diagnostics::reset();
         self.spirc.activate()?;
         self.spirc.load(request)?;
         Ok(())
@@ -294,10 +302,26 @@ impl NativePlayer {
                     }
                 });
             }
-            PlayerEvent::Playing { position_ms, .. } => self.position("playing", position_ms),
-            PlayerEvent::Loading { position_ms, .. } => self.position("loading", position_ms),
-            PlayerEvent::Paused { position_ms, .. } => self.position("paused", position_ms),
-            PlayerEvent::Stopped { .. } => self.position("stopped", 0),
+            PlayerEvent::Playing { position_ms, .. } => {
+                self.loading_track = None;
+                self.position("playing", position_ms);
+            }
+            PlayerEvent::Loading {
+                position_ms,
+                play_request_id,
+                track_id,
+            } => {
+                self.loading_track = Some((play_request_id, track_id));
+                self.position("loading", position_ms);
+            }
+            PlayerEvent::Paused { position_ms, .. } => {
+                self.loading_track = None;
+                self.position("paused", position_ms);
+            }
+            PlayerEvent::Stopped { .. } => {
+                self.loading_track = None;
+                self.position("stopped", 0);
+            }
             PlayerEvent::PositionChanged { position_ms, .. }
             | PlayerEvent::PositionCorrection { position_ms, .. }
             | PlayerEvent::Seeked { position_ms, .. } => {
@@ -316,12 +340,13 @@ impl NativePlayer {
                     "off"
                 })
             }
-            PlayerEvent::Unavailable { .. } => {
+            PlayerEvent::Unavailable {
+                play_request_id,
+                track_id,
+            } if matches_load(&self.loading_track, play_request_id, &track_id) => {
+                self.loading_track = None;
                 self.position("stopped", 0);
-                let _ = events.send(Event::Error(
-                    "This track is unavailable. Select it again to retry, or try another track."
-                        .into(),
-                ));
+                let _ = events.send(Event::TrackFailure(diagnostics::failure_message()));
             }
             PlayerEvent::SetQueue { next_tracks, .. } => {
                 self.queue = next_tracks;
@@ -412,6 +437,11 @@ fn load_request(uri: &str, collection: Option<&str>) -> Result<LoadRequest> {
         }
         _ => anyhow::bail!("Select a track, album, playlist, or episode to play"),
     }
+}
+
+fn matches_load(load: &Option<(u64, SpotifyUri)>, request_id: u64, track: &SpotifyUri) -> bool {
+    load.as_ref()
+        .is_some_and(|(id, uri)| *id == request_id && uri == track)
 }
 
 fn percent(volume: u16) -> u64 {
@@ -540,5 +570,16 @@ mod tests {
         assert!(matches!(&request.playing_track, Some(PlayingTrack::Uri(uri)) if uri == track));
         assert!(load_request(track, None).unwrap().playing_track.is_none());
         assert!(load_request(track, Some(track)).is_err());
+    }
+
+    #[test]
+    fn a_failed_preload_cannot_replace_the_current_track_state() {
+        let current = SpotifyUri::from_uri("spotify:track:0123456789abcdefghijAB").unwrap();
+        let next = SpotifyUri::from_uri("spotify:track:0123456789abcdefghijCD").unwrap();
+        let load = Some((9, current.clone()));
+        assert!(matches_load(&load, 9, &current));
+        assert!(!matches_load(&load, 9, &next));
+        assert!(!matches_load(&load, 8, &current));
+        assert!(!matches_load(&None, 9, &current));
     }
 }

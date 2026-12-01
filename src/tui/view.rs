@@ -74,7 +74,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         "SPOTIFY · NATIVE AUDIO"
     };
-    let status = if app.audio_error.is_some() {
+    let status = if app.audio_problem().is_some() {
         "◌ Audio needs attention"
     } else if local && app.playback.buffering {
         "◌ Opening file"
@@ -500,7 +500,7 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
 
 fn draw_player(frame: &mut Frame, app: &App, area: Rect, audio_hint: Option<(&str, &str)>) {
     frame.render_widget(panel(" NOW PLAYING "), area);
-    let problem = app.audio_error.as_deref();
+    let problem = app.audio_problem();
     if let Some((heading, hint)) = problem
         .map(|message| ("Audio needs attention", message))
         .or(audio_hint)

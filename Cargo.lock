@@ -2081,6 +2081,7 @@ dependencies = [
  "librespot-core",
  "librespot-metadata",
  "librespot-playback",
+ "log",
  "rand 0.8.8",
  "ratatui",
  "rpassword",
