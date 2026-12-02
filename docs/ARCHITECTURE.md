@@ -39,6 +39,7 @@ prevent a late response from replacing a newer search or another library view.
 | --- | --- |
 | `tui/mod.rs` | Input modes, navigation, dialogs, request dispatch, and view state. |
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
+| `tui/preferences.rs` | Playback preferences and serialized background writes. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
 | `player/soloist.rs` | Soloist child lifecycle, loopback WebSocket, device activation, and playback commands. |
@@ -97,6 +98,9 @@ followed. Rate-limit responses prevent immediate retries until Retry-After passe
 Search uses Spotify's current limit of 10 items per page/type. Library pages use
 up to 50. Playlist contents can be denied for playlists the account does not own
 or collaborate on; show this as an API limitation, not an empty success.
+Playlist entries use Spotify's current `item` field, with the older `track`
+field accepted when present. The terminal shows a failed page with its error and
+a retry shortcut. Successful empty results have their own message.
 
 ## Terminal behavior
 
@@ -111,6 +115,11 @@ worker reports peaks from its decoded output samples at most ten times per
 second when enabled. Spotify uses an animation driven by the playback position.
 The animation stops when playback pauses. Pressing `v` hides the bars and
 disables peak calculation for local FLAC.
+
+Playback bars, local volume, and the last browsed folder are saved in
+`preferences.json` under the profile data directory. A background writer
+merges changed fields under a lock before replacing the file atomically.
+The `--music-dir` option selects the initial folder for that launch.
 
 Raw mode, alternate screen, cursor, bracketed paste, and mouse capture are
 restored by an RAII guard on return or unwinding. Small terminal sizes render a

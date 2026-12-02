@@ -1,7 +1,5 @@
 use std::{
-    fs,
     io::Write,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -9,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     cli::{RepeatMode, Switch},
-    config::Config,
+    config::{Config, private_dir},
     provider::{Capabilities, MusicProvider, PlaybackCommand},
 };
 
@@ -227,19 +225,6 @@ pub(crate) fn normalize_reference(input: &str, track_only: bool) -> Result<Strin
         "Spotify IDs must contain 22 ASCII letters or digits"
     );
     Ok(format!("spotify:{kind}:{id}"))
-}
-
-fn private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(path)
-        .with_context(|| format!("Could not create {}", path.display()))
 }
 
 fn run_inherited(command: &mut Command) -> Result<()> {

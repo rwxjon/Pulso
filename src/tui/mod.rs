@@ -1,3 +1,4 @@
+mod preferences;
 mod view;
 use view::draw;
 
@@ -60,9 +61,20 @@ const TYPES: [(&str, &str); 4] = [
 ];
 
 enum CatalogRequest {
-    Fetch { id: u64, url: String, append: bool },
-    CompleteAuth { flow: AuthFlow, callback: String },
-    ReadFolder { id: u64, path: PathBuf },
+    Fetch {
+        id: u64,
+        url: String,
+        append: bool,
+    },
+    CompleteAuth {
+        flow: AuthFlow,
+        callback: String,
+    },
+    ReadFolder {
+        id: u64,
+        path: PathBuf,
+        remember: bool,
+    },
 }
 enum CatalogEvent {
     Page {
@@ -74,6 +86,7 @@ enum CatalogEvent {
         id: u64,
         path: PathBuf,
         entries: Vec<local::Entry>,
+        remember: bool,
     },
     SignedIn,
     AudioAuthorized(String),
@@ -90,12 +103,13 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
     thread::spawn(move || {
         for request in requests {
             let (id, result) = match request {
-                CatalogRequest::ReadFolder { id, path } => (
+                CatalogRequest::ReadFolder { id, path, remember } => (
                     Some(id),
                     local::read_folder(&path).map(|(path, entries)| CatalogEvent::Folder {
                         id,
                         path,
                         entries,
+                        remember,
                     }),
                 ),
                 CatalogRequest::Fetch { id, url, append } => (
@@ -232,6 +246,7 @@ struct Content {
     next: Option<String>,
     source: Option<String>,
     collection: Option<String>,
+    load_error: Option<String>,
     selected: usize,
 }
 impl Default for Content {
@@ -242,6 +257,7 @@ impl Default for Content {
             next: None,
             source: None,
             collection: None,
+            load_error: None,
             selected: 0,
         }
     }
@@ -358,6 +374,7 @@ struct App {
     local_volume: u64,
     local_format: String,
     show_waveform: bool,
+    preference_writer: Option<preferences::Writer>,
     waveform_drawn: bool,
     waveform: local::Waveform,
     loading: bool,
@@ -411,6 +428,7 @@ impl App {
             local_volume: 100,
             local_format: String::new(),
             show_waveform: true,
+            preference_writer: None,
             waveform_drawn: false,
             waveform: [0; local::WAVEFORM_BARS],
             loading: false,
@@ -452,12 +470,40 @@ impl App {
         self.message = message.into();
         self.error = error;
     }
+
+    fn save_preference(&self, change: preferences::Change) {
+        if let Some(writer) = &self.preference_writer {
+            writer.save(change);
+        }
+    }
+
+    fn adjust_volume(&mut self, step: i64) {
+        let local =
+            self.local_active || (self.nav == LOCAL_NAV && self.playback.item.uri.is_empty());
+        let current = if local {
+            self.local_volume
+        } else {
+            self.playback.volume
+        };
+        let volume = current.saturating_add_signed(step).min(100);
+        if local && self.local_volume != volume {
+            self.local_volume = volume;
+            self.save_preference(preferences::Change::LocalVolume(volume));
+        }
+        if self.local_active || !local {
+            self.player.command("set_volume", json!({"volume": volume}));
+        } else {
+            self.notice(format!("Local volume set to {volume}%."), false);
+        }
+    }
+
     fn fetch(&mut self, url: String, append: bool) {
         if !self.signed_in {
             return;
         }
         self.request_id += 1;
         self.loading = true;
+        self.content.load_error = None;
         if !append {
             self.content.items.clear();
             self.content.selected = 0;
@@ -501,17 +547,19 @@ impl App {
             ),
             LOCAL_NAV => {
                 self.local_entries.clear();
-                self.read_folder(self.local_folder.clone());
+                self.read_folder(self.local_folder.clone(), false);
             }
             _ => {}
         }
     }
-    fn read_folder(&mut self, path: PathBuf) {
+    fn read_folder(&mut self, path: PathBuf, remember: bool) {
         self.request_id += 1;
         self.loading = true;
+        self.content.load_error = None;
         let _ = self.catalog_tx.send(CatalogRequest::ReadFolder {
             id: self.request_id,
             path,
+            remember,
         });
     }
 
@@ -524,7 +572,7 @@ impl App {
         };
         let path = entry.path.clone();
         if entry.directory {
-            self.read_folder(path);
+            self.read_folder(path, true);
             return;
         }
         self.local_active = true;
@@ -885,7 +933,7 @@ impl App {
                                         .map(|home| PathBuf::from(home).join(path))
                                 })
                                 .unwrap_or_else(|| PathBuf::from(input.text));
-                            self.read_folder(self.local_folder.join(path));
+                            self.read_folder(self.local_folder.join(path), true);
                         }
                     }
                     Some(Modal::Reference(input)) => {
@@ -947,6 +995,7 @@ impl App {
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Char('v') if !ctrl => {
                 self.show_waveform = !self.show_waveform;
+                self.save_preference(preferences::Change::Waveform(self.show_waveform));
                 self.waveform = [0; local::WAVEFORM_BARS];
                 if self.local_active {
                     let _ = self
@@ -990,7 +1039,7 @@ impl App {
             }
             KeyCode::Backspace if self.nav == LOCAL_NAV => {
                 if let Some(parent) = self.local_folder.parent() {
-                    self.read_folder(parent.into());
+                    self.read_folder(parent.into(), true);
                 }
             }
             KeyCode::Backspace | KeyCode::Esc => self.back(),
@@ -999,18 +1048,12 @@ impl App {
             KeyCode::Char('p') => self.transport(Transport::Previous),
             KeyCode::Left => self.transport(Transport::Rewind),
             KeyCode::Right => self.transport(Transport::Forward),
-            KeyCode::Char('+') | KeyCode::Char('=') => self.player.command(
-                "set_volume",
-                json!({"volume":(self.playback.volume+5).min(100)}),
-            ),
-            KeyCode::Char('-') => self.player.command(
-                "set_volume",
-                json!({"volume":self.playback.volume.saturating_sub(5)}),
-            ),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(5),
+            KeyCode::Char('-') => self.adjust_volume(-5),
             KeyCode::Char('s') if !ctrl => self.transport(Transport::Shuffle),
             KeyCode::Char('r') if !ctrl => self.transport(Transport::Repeat),
             KeyCode::Char('r') if ctrl && self.nav == LOCAL_NAV => {
-                self.read_folder(self.local_folder.clone())
+                self.read_folder(self.local_folder.clone(), false)
             }
             KeyCode::Char('r') if ctrl => {
                 if let Some(url) = self.content.source.clone() {
@@ -1068,6 +1111,7 @@ impl App {
                 id,
                 path,
                 mut entries,
+                remember,
             } if id == self.request_id => {
                 self.loading = false;
                 if let Some(parent) = path.parent() {
@@ -1105,6 +1149,9 @@ impl App {
                     })
                     .collect();
                 self.content.selected = 0;
+                if remember {
+                    self.save_preference(preferences::Change::LocalFolder(path.clone()));
+                }
                 self.local_folder = path;
                 self.local_entries = entries;
                 self.notice(
@@ -1165,6 +1212,7 @@ impl App {
                 message,
             } if id == self.request_id => {
                 self.loading = false;
+                self.content.load_error = Some(message.clone());
                 self.notice(message, true);
             }
             _ => {}
@@ -1181,7 +1229,6 @@ impl App {
                         position_ms,
                         volume,
                     } => {
-                        self.local_volume = volume;
                         self.local_format = track.bit_depth.map_or_else(
                             || format!("FLAC · {} Hz", track.sample_rate),
                             |bits| format!("FLAC · {bits}-bit · {} Hz", track.sample_rate),
@@ -1324,6 +1371,10 @@ pub fn run(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The interactive player needs a terminal. Run `pulso` in your terminal, or use `pulso --help` for shell commands"
     );
+    let loaded = preferences::Preferences::load(&config.data_dir);
+    let preferences_error = loaded.is_err();
+    let prefs = loaded.unwrap_or_default();
+    let preference_writer = preferences::Writer::start(config.data_dir.clone());
     let catalog = Catalog::new(config.data_dir.clone(), client_id);
     let client_id = catalog.client_id.clone();
     let signed_in = catalog.signed_in();
@@ -1342,6 +1393,15 @@ pub fn run(
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
     app.streaming_authorized = streaming_authorized;
+    app.show_waveform = prefs.show_waveform;
+    app.local_volume = prefs.local_volume;
+    if let Some(path) = prefs.local_folder().filter(|path| path.is_dir()) {
+        app.local_folder = path;
+    }
+    app.preference_writer = Some(preference_writer);
+    if preferences_error {
+        app.notice("Could not read preferences.json. Using defaults.", true);
+    }
     if let Some(path) = music_dir {
         app.local_folder = path;
         app.navigate(LOCAL_NAV);
@@ -1356,6 +1416,17 @@ pub fn run(
         }
         while let Ok(event) = catalog_rx.try_recv() {
             app.catalog_event(event);
+            dirty = true;
+        }
+        if app
+            .preference_writer
+            .as_ref()
+            .is_some_and(|writer| writer.errors.try_iter().last().is_some())
+        {
+            app.notice(
+                "Could not save preferences.json. Check the Pulso data folder.",
+                true,
+            );
             dirty = true;
         }
         let refresh = if app.waveform_drawn && !app.local_active && app.modal.is_none() {
@@ -1592,12 +1663,56 @@ mod tests {
                 path: folder.join("example.flac"),
                 directory: false,
             }],
+            remember: false,
         });
         assert!(screen_text(&mut app, 80, 24).contains("Local files"));
         app.content.selected = 1;
         app.open(false);
         assert!(app.local_active && app.playback.buffering);
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn playlist_failure_is_visible_and_retry_keeps_the_playlist_open() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new(
+            Player::fake(),
+            tx,
+            String::new(),
+            true,
+            SpotifyEngine::Soloist,
+        );
+        app.nav = 2;
+        app.content.items.push(MediaItem {
+            kind: "playlist".into(),
+            uri: "spotify:playlist:0123456789abcdefghijAB".into(),
+            title: "My playlist".into(),
+            ..MediaItem::default()
+        });
+        app.open(false);
+        let CatalogRequest::Fetch {
+            id,
+            url,
+            append: false,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected playlist request");
+        };
+        assert!(url.contains("/playlists/0123456789abcdefghijAB/items?"));
+        app.catalog_event(CatalogEvent::Error {
+            id: Some(id),
+            message: "Spotify refused this playlist (HTTP 403). If you own it, reconnect with Ctrl+L using the owner's Spotify account.".into(),
+        });
+        let screen = screen_text(&mut app, 72, 22);
+        assert!(screen.contains("Could not load this view") && screen.contains("HTTP 403"));
+        assert!(!screen.contains("Nothing here yet"));
+
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(rx.try_recv(), Ok(CatalogRequest::Fetch { url: retry, append: false, .. }) if retry == url)
+        );
+        assert!(app.content.load_error.is_none());
+        assert_eq!(app.content.title, "My playlist");
     }
 
     #[test]
