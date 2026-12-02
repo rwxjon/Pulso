@@ -185,14 +185,12 @@ fn missing_engine_has_an_actionable_error() {
 #[test]
 fn foreground_start_uses_loopback_discovery_and_bounded_cache() {
     let sandbox = Sandbox::new();
-    assert_ok(&sandbox.run(&[
-        "spotify",
-        "start",
-        "--device-name",
-        "Pulso test",
-        "--audio-device",
-        "test output",
-    ]));
+    // --audio-device selects a PipeWire node, so only Linux accepts it.
+    let mut start = vec!["spotify", "start", "--device-name", "Pulso test"];
+    if cfg!(target_os = "linux") {
+        start.extend(["--audio-device", "test output"]);
+    }
+    assert_ok(&sandbox.run(&start));
     let args = sandbox.args();
     assert!(
         args.windows(2)
@@ -200,9 +198,10 @@ fn foreground_start_uses_loopback_discovery_and_bounded_cache() {
     );
     assert!(args.windows(2).any(|p| p == ["--ws", "127.0.0.1:0"]));
     assert!(args.windows(2).any(|p| p == ["--cache-size", "256"]));
-    assert!(
+    assert_eq!(
         args.windows(2)
-            .any(|p| p == ["--audio-device", "test output"])
+            .any(|p| p == ["--audio-device", "test output"]),
+        cfg!(target_os = "linux")
     );
     assert!(!args.iter().any(|a| a == "--api-key"));
     assert_eq!(

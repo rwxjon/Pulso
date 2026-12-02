@@ -1,7 +1,9 @@
 name: Rust checks
 
+# Las ramas se comprueban en su PR; main, al recibir cambios. Así no corre dos veces.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
