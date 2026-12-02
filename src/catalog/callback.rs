@@ -164,6 +164,21 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
 mod tests {
     use super::*;
 
+    /// Polls until the listener has answered every open connection or returned a callback.
+    /// One poll is not enough on macOS, where request bytes can arrive just after accept.
+    fn poll_until_answered(listener: &mut CallbackListener) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(url) = listener.poll().unwrap() {
+                return Some(url);
+            }
+            if listener.connections.is_empty() || Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn receive(stream: &mut TcpStream) -> String {
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -187,7 +202,7 @@ mod tests {
         .unwrap();
         assert!(listener.poll().unwrap().is_none());
         browser.write_all(b"\r\n").unwrap();
-        let url = listener.poll().unwrap().unwrap();
+        let url = poll_until_answered(&mut listener).expect("callback");
         assert_eq!(
             url,
             format!("http://{addr}/callback?code=private-code&state=flow-state")
@@ -218,7 +233,7 @@ mod tests {
         ] {
             let mut browser = TcpStream::connect(addr).unwrap();
             write!(browser, "GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
-            assert!(listener.poll().unwrap().is_none());
+            assert!(poll_until_answered(&mut listener).is_none());
             assert!(receive(&mut browser).starts_with("HTTP/1.1 400"));
         }
         let mut browser = TcpStream::connect(addr).unwrap();
@@ -228,10 +243,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            listener
-                .poll()
-                .unwrap()
-                .unwrap()
+            poll_until_answered(&mut listener)
+                .expect("callback")
                 .contains("error=access_denied")
         );
         assert!(receive(&mut browser).contains("return to your terminal"));

@@ -27,10 +27,10 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-librespot-core = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-playback = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["pulseaudio-backend", "rustls-tls-native-roots"] }
-librespot-connect = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-metadata = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false }
+librespot-core = { version = "0.8.0", git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-playback = { version = "0.8.0", git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["pulseaudio-backend", "rustls-tls-native-roots"] }
+librespot-connect = { version = "0.8.0", git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-metadata = { version = "0.8.0", git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }

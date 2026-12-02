@@ -94,6 +94,8 @@ as_root() {
   fi
 }
 
+# Se invoca desde el trap EXIT de main; ShellCheck no ve esa llamada indirecta.
+# shellcheck disable=SC2329
 cleanup() {
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"

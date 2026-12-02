@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Install Pulso from this repository on Windows.
@@ -24,6 +24,8 @@
 .PARAMETER Uninstall
     Remove Pulso and the Soloist copy installed by this script.
 #>
+# Los parámetros se leen dentro de las funciones; el analizador no sigue ese uso.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Script parameters are read inside functions')]
 [CmdletBinding()]
 param(
     [switch]$Yes,
@@ -220,7 +222,7 @@ function Install-Soloist([string]$TempDir) {
     Assert-ManagedDir $dir
     Write-Step "Downloading Spotify Soloist from Spotify ($SoloistUrl)"
     Write-Host '   Soloist is Spotify''s software, downloaded from Spotify and never bundled with Pulso.'
-    if (-not (Confirm-Step "Download Soloist into $dir?")) {
+    if (-not (Confirm-Step "Download Soloist into ${dir}?")) {
         Write-Warn "Skipped Soloist. Download it yourself from $SoloistPage"
         return
     }
@@ -283,7 +285,7 @@ function Sync-Repository([string]$RepoRoot) {
     Write-Host '   New changes:'
     & git -C $RepoRoot log --oneline --no-decorate "$old..$new" | Select-Object -First 20 | ForEach-Object { Write-Host "     $_" }
     $target = & git -C $RepoRoot describe --tags --always $new
-    if (-not (Confirm-Step "Update Pulso to $target?")) { exit 0 }
+    if (-not (Confirm-Step "Update Pulso to ${target}?")) { exit 0 }
     Invoke-Step "git merge --ff-only $upstream" {
         Invoke-Native 'git' @('-C', $RepoRoot, 'merge', '--ff-only', '--quiet', $upstream)
     }

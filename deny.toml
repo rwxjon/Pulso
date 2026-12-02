@@ -38,7 +38,7 @@ allow = [
 [[licenses.clarify]]
 crate = "webpki"
 expression = "ISC AND BSD-3-Clause"
-license-files = [{ path = "LICENSE", hash = 0x56c26398 }]
+license-files = [{ path = "LICENSE", hash = 0x001c7e6c }]
 
 [bans]
 multiple-versions = "warn"
