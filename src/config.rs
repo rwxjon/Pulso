@@ -1,6 +1,13 @@
-use std::{env, path::PathBuf};
+use std::{
+    env, fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
+use rand::Rng;
+use serde::Serialize;
 
 use crate::cli::Cli;
 
@@ -51,4 +58,33 @@ fn xdg_dir(variable: &str, fallback: &str) -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .context("HOME is not an absolute path; set --data-dir and --cache-dir explicitly")?;
     Ok(home.join(fallback).join("pulso/spotify"))
+}
+
+pub fn private_dir(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .with_context(|| format!("Could not create {}", path.display()))
+}
+
+pub fn private_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().context("Missing configuration directory")?;
+    private_dir(parent)?;
+    let temporary = parent.join(format!(".pulso-{}.tmp", rand::thread_rng().r#gen::<u64>()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let result = (|| -> Result<()> {
+        file.write_all(&serde_json::to_vec(value)?)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }

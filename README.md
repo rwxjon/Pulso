@@ -35,13 +35,14 @@ Network requests and audio events are processed outside the drawing loop. Pulso
 updates progress twice per second, or up to ten times per second while the
 playback bars are visible. Local FLAC bars show the signal level from decoded
 audio. Spotify bars are a playback animation.
-Press **v** to hide or show the bars.
+Press **v** to hide or show the bars. Pulso remembers the setting.
 
 ## Play local FLAC
 
 Press **7** for Local files. Open a folder with **Ctrl+O** and press **Enter**
 on a FLAC file to play it. **Space** pauses or resumes, **← / →** seek, and
 **− / +** adjust volume. Press **Backspace** to open the parent folder.
+Pulso remembers the local volume and the last folder you opened while browsing.
 
 Open the browser directly with `pulso --music-dir ~/Music`, or set
 `PULSO_MUSIC_DIR`. Local playback uses the default audio output and works
@@ -113,6 +114,7 @@ and audio hardware determine the final output.
 ## Configuration and development
 
 State defaults to `$XDG_DATA_HOME/pulso/spotify` or `~/.local/share/pulso/spotify`.
+Terminal preferences are kept in `preferences.json` in that directory.
 The audio cache defaults to `$XDG_CACHE_HOME/pulso/spotify` or
 `~/.cache/pulso/spotify`, bounded to 256 MiB. Set `PULSO_SOLOIST_BIN`,
 `PULSO_DATA_DIR`, `PULSO_CACHE_DIR`, or `PULSO_SPOTIFY_CLIENT_ID` to override defaults.

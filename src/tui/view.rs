@@ -314,6 +314,7 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
         format!(" {} ", app.content.title)
     };
     if app.content.items.is_empty() {
+        let load_error = app.content.load_error.as_deref();
         let (title, lines) = if app.loading {
             (
                 "Loading",
@@ -322,6 +323,11 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
                 } else {
                     "Fetching your music…"
                 }],
+            )
+        } else if let Some(message) = load_error {
+            (
+                "Could not load this view",
+                vec![message, "Press Ctrl+R to retry."],
             )
         } else if app.nav == LOCAL_NAV {
             ("No FLAC files here", vec!["Ctrl+O opens another folder."])
@@ -342,21 +348,39 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
                     "Select a song and press a to add it to the queue.",
                 ],
             )
-        } else {
+        } else if app.content.next.is_some() {
             (
-                "Nothing here yet",
-                vec![
-                    "Try another search or view.",
-                    "Spotify may restrict access to some playlists.",
-                ],
+                "No items on this page",
+                vec!["Press PageDown to load more."],
             )
+        } else if app
+            .content
+            .collection
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("spotify:playlist:"))
+        {
+            (
+                "No available tracks",
+                vec!["Open another playlist from the library."],
+            )
+        } else {
+            ("Nothing here yet", vec!["Try another search or view."])
         };
         let block = panel(&panel_title);
         let inner = block.inner(list);
         frame.render_widget(block, list);
-        let mut text = vec![Line::from(title).fg(TEXT).bold()];
+        let mut text = vec![
+            Line::from(title)
+                .fg(if load_error.is_some() { RED } else { TEXT })
+                .bold(),
+        ];
         text.extend(lines.into_iter().map(|line| Line::from(line).fg(MUTED)));
-        let [message] = Layout::vertical([Constraint::Max(text.len() as u16 + 1)])
+        let message_rows = if load_error.is_some() {
+            6
+        } else {
+            text.len() as u16 + 1
+        };
+        let [message] = Layout::vertical([Constraint::Max(message_rows)])
             .flex(Flex::Center)
             .areas(inner);
         frame.render_widget(
@@ -477,16 +501,11 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     let soloist = app.spotify_engine == SpotifyEngine::Soloist;
-    let lines = vec![
-        Line::from("  ACCOUNT").fg(GREEN).bold(),
-        Line::from(if app.signed_in {
-            "  Spotify catalog connected"
-        } else {
-            "  Spotify account disconnected"
-        })
-        .fg(MUTED),
-        Line::from("  Ctrl+L  Connect or reconnect the catalog").fg(TEXT),
-        Line::from(""),
+    let waveform = if app.show_waveform { "On" } else { "Off" };
+    let mut lines = vec![
+        Line::from("  PLAYBACK PREFERENCES").fg(GREEN).bold(),
+        Line::from(format!("  v        Playback bars · {waveform}")).fg(TEXT),
+        Line::from(format!("           Local volume · {}%", app.local_volume)).fg(MUTED),
         Line::from(if soloist {
             "  SPOTIFY SOLOIST"
         } else {
@@ -494,6 +513,12 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         })
         .fg(GREEN)
         .bold(),
+        Line::from(if app.signed_in {
+            "  Ctrl+L   Reconnect catalog · Connected"
+        } else {
+            "  Ctrl+L   Connect catalog"
+        })
+        .fg(TEXT),
         Line::from(if soloist {
             "  e       Restart Soloist"
         } else {
@@ -506,13 +531,18 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             "  Shift+A Authorize audio again"
         })
         .fg(TEXT),
-        Line::from(if soloist {
-            "  First use · select Pulso in the Spotify mobile app"
-        } else {
-            "  Configured maximum bitrate · 320 kbps"
-        })
-        .fg(MUTED),
     ];
+    if area.height >= 11 {
+        lines.extend([
+            Line::from("  Adjust local volume with − / + in Local files.").fg(MUTED),
+            Line::from(if soloist {
+                "  First use · select Pulso in the Spotify mobile app"
+            } else {
+                "  Configured maximum bitrate · 320 kbps"
+            })
+            .fg(MUTED),
+        ]);
+    }
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })

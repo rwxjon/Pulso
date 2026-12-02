@@ -2,8 +2,7 @@ mod callback;
 
 use std::{
     fs,
-    io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
+
+use crate::config::private_json;
 
 pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/callback";
 const AUDIO_REDIRECT_URI: &str = "http://127.0.0.1:5588/login";
@@ -35,7 +36,11 @@ impl MediaItem {
         if value.is_null() {
             return None;
         }
-        if let Some(inner) = value.get("track").or_else(|| value.get("item")) {
+        if let Some(inner) = value
+            .get("item")
+            .filter(|item| !item.is_null())
+            .or_else(|| value.get("track"))
+        {
             return Self::from_api(inner);
         }
         let uri = value.get("uri")?.as_str()?.to_owned();
@@ -104,7 +109,7 @@ impl MediaItem {
                 "https://api.spotify.com/v1/albums/{id}/tracks?limit=50"
             )),
             "playlist" => Some(format!(
-                "https://api.spotify.com/v1/playlists/{id}/items?limit=50"
+                "https://api.spotify.com/v1/playlists/{id}/items?limit=50&additional_types=track,episode"
             )),
             "artist" => Some(format!(
                 "https://api.spotify.com/v1/artists/{id}/albums?limit=50"
@@ -139,18 +144,20 @@ pub fn search_url(query: &str, kind: &str) -> Result<String> {
     Ok(url.into())
 }
 
-pub fn parse_page(value: &Value) -> Page {
-    let page = ["tracks", "albums", "artists", "playlists"]
+fn parse_page(value: &Value) -> Result<Page> {
+    let page = ["items", "tracks", "albums", "artists", "playlists"]
         .iter()
         .find_map(|key| value.get(key).filter(|v| v["items"].is_array()))
         .unwrap_or(value);
-    Page {
+    Ok(Page {
         items: page["items"]
             .as_array()
-            .map(|items| items.iter().filter_map(MediaItem::from_api).collect())
-            .unwrap_or_default(),
+            .context("Spotify's response did not contain a list of items")?
+            .iter()
+            .filter_map(MediaItem::from_api)
+            .collect(),
         next: page["next"].as_str().map(str::to_owned),
-    }
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -363,7 +370,7 @@ impl Catalog {
     }
 
     pub fn fetch(&mut self, url: &str) -> Result<Page> {
-        validate_api_url(url)?;
+        let url = validate_api_url(url)?;
         ensure!(
             epoch() >= self.retry_after,
             "Spotify rate limit: wait {} seconds before retrying",
@@ -376,7 +383,7 @@ impl Catalog {
             )?;
             let mut response = self
                 .agent
-                .get(url)
+                .get(url.as_str())
                 .header("Authorization", format!("Bearer {}", token.access_token))
                 .call()
                 .context("Could not reach Spotify; check your connection")?;
@@ -396,10 +403,16 @@ impl Catalog {
                 self.retry_after = epoch().saturating_add(wait);
                 bail!("Spotify rate limit: wait {wait} seconds before retrying");
             }
-            ensure!(
-                status != 403,
-                "Spotify denied access. Check this app's allowed users and scopes. Playlist contents are limited to playlists you own or collaborate on"
-            );
+            if status == 403 {
+                if url.path().starts_with("/v1/playlists/") {
+                    bail!(
+                        "Spotify refused this playlist (HTTP 403). If you own it, reconnect with Ctrl+L using the owner's Spotify account."
+                    );
+                }
+                bail!(
+                    "Spotify denied catalog access (HTTP 403). Reconnect with Ctrl+L and check your developer app's allowed users."
+                );
+            }
             ensure!(
                 status != 401,
                 "Spotify session expired; reconnect with Ctrl+L"
@@ -412,7 +425,7 @@ impl Catalog {
                 .body_mut()
                 .read_json()
                 .context("Spotify returned an invalid response")?;
-            return Ok(parse_page(&value));
+            return parse_page(&value);
         }
         bail!("Spotify authentication failed; reconnect with Ctrl+L")
     }
@@ -474,7 +487,7 @@ fn parse_token(value: &Value, client_id: &str, old_refresh: Option<&str>) -> Res
     })
 }
 
-fn validate_api_url(url: &str) -> Result<()> {
+fn validate_api_url(url: &str) -> Result<Url> {
     let url = Url::parse(url)?;
     ensure!(
         url.scheme() == "https"
@@ -485,7 +498,7 @@ fn validate_api_url(url: &str) -> Result<()> {
             && url.path().starts_with("/v1/"),
         "Refusing an unexpected catalog URL"
     );
-    Ok(())
+    Ok(url)
 }
 
 fn epoch() -> u64 {
@@ -495,40 +508,10 @@ fn epoch() -> u64 {
         .as_secs()
 }
 
-pub fn private_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let parent = path.parent().context("Missing configuration directory")?;
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(parent)?;
-    let temporary = parent.join(format!(".pulso-{}.tmp", rand::thread_rng().r#gen::<u64>()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> Result<()> {
-        let mut file = options.open(&temporary)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn approved_callback_exchanges_pkce_code_and_restores_session() {
@@ -659,10 +642,37 @@ mod tests {
     #[test]
     fn pages_accept_wrapped_tracks_and_skip_nulls() {
         let value = serde_json::json!({"items":[null,{"track":{"uri":"spotify:track:example","name":"Song","artists":[{"name":"Artist"}],"duration_ms":123}}],"next":null});
-        let page = parse_page(&value);
+        let page = parse_page(&value).unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].artist, "Artist");
         assert_eq!(page.items[0].duration_ms, 123);
+    }
+
+    #[test]
+    fn playlist_items_use_the_current_field_and_keep_pagination() {
+        let value = serde_json::json!({
+            "items": [
+                {"track": null, "item": {"uri": "spotify:track:example", "name": "New track"}},
+                {"item": null, "track": {"uri": "spotify:track:older", "name": "Legacy track"}},
+                {"track": {"uri": "spotify:track:wrong", "name": "Old copy"},
+                 "item": {"uri": "spotify:episode:example", "name": "An episode"}},
+                {"item": null, "track": null}
+            ],
+            "next": "https://api.spotify.com/v1/playlists/example/items?offset=50"
+        });
+        for body in [&value, &serde_json::json!({"items": &value})] {
+            let page = parse_page(body).unwrap();
+            let titles: Vec<_> = page.items.iter().map(|item| item.title.as_str()).collect();
+            assert_eq!(titles, ["New track", "Legacy track", "An episode"]);
+            assert_eq!(page.next.as_deref(), value["next"].as_str());
+        }
+        assert!(
+            parse_page(&serde_json::json!({"items": []}))
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(parse_page(&serde_json::json!({"items": {"total": 12}})).is_err());
     }
 
     #[test]

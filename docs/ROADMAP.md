@@ -55,8 +55,10 @@ Spotify catalog and audio authorization.
 - [x] Rework Now Playing with a full-width seek bar and optional playback bars.
 - [x] Keep search controls in Search and give collection views more room.
 - [x] Display measured audio levels for local FLAC.
+- [x] Remember playback bars, local volume, and the last browsed folder.
+- [x] Read current playlist items and display catalog errors inline.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
-- [ ] Keyboard rebinding and persistent preferences.
+- [ ] Keyboard rebinding and more playback preferences.
 - [ ] Better catalog artwork display when terminal capabilities permit it.
 - [ ] Refine narrow-terminal layouts, accessibility, and focus visibility.
 - [ ] Measure full-stack RSS, CPU, startup time, and cache growth.
