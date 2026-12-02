@@ -30,6 +30,16 @@ pub fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Doctor => return doctor::run(&provider),
+        Command::Paths => {
+            let config = &provider.config;
+            println!("data={}", config.data_dir.display());
+            println!("cache={}", config.cache_dir.display());
+            if let Some(dir) = crate::config::managed_bin_dir() {
+                println!("soloist_dir={}", dir.display());
+            }
+            println!("soloist={}", config.soloist_bin.display());
+            return Ok(());
+        }
         Command::Providers => {
             let capabilities = provider.capabilities();
             println!("PROVIDER  PLAYBACK  QUEUE  SEARCH  LIBRARY  LOSSLESS ENGINE");

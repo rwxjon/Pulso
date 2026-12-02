@@ -39,11 +39,44 @@ impl Config {
             "--cache-dir must be an absolute path"
         );
         Ok(Self {
-            soloist_bin: cli.soloist_bin.clone(),
+            soloist_bin: resolve_soloist(cli.soloist_bin.clone(), managed_bin_dir().as_deref()),
             data_dir,
             cache_dir,
         })
     }
+}
+
+pub const SOLOIST_EXE: &str = if cfg!(windows) {
+    "soloist.exe"
+} else {
+    "soloist"
+};
+
+/// Folder where scripts/install places Pulso-managed executables such as Soloist.
+/// Keep in sync with scripts/install.sh and scripts/install.ps1 (they ask `pulso paths`).
+pub fn managed_bin_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = absolute_env("LOCALAPPDATA")
+            .or_else(|| home_dir().map(|home| home.join("AppData/Local")))?;
+        return Some(base.join("Pulso").join("bin"));
+    }
+    if cfg!(target_os = "macos") {
+        return Some(home_dir()?.join("Library/Application Support/Pulso/bin"));
+    }
+    let base =
+        absolute_env("XDG_DATA_HOME").or_else(|| home_dir().map(|h| h.join(".local/share")))?;
+    Some(base.join("pulso/bin"))
+}
+
+/// An explicit path wins, then the managed copy, then a PATH lookup.
+fn resolve_soloist(explicit: Option<PathBuf>, managed_dir: Option<&Path>) -> PathBuf {
+    explicit
+        .or_else(|| {
+            managed_dir
+                .map(|dir| dir.join(SOLOIST_EXE))
+                .filter(|path| path.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from(SOLOIST_EXE))
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -125,6 +158,24 @@ pub fn private_json(path: &Path, value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soloist_prefers_explicit_then_managed_copy_then_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed = dir.path().join(SOLOIST_EXE);
+        assert_eq!(
+            resolve_soloist(None, Some(dir.path())),
+            PathBuf::from(SOLOIST_EXE)
+        );
+        fs::write(&managed, b"").unwrap();
+        assert_eq!(resolve_soloist(None, Some(dir.path())), managed);
+        let explicit = dir.path().join("custom");
+        assert_eq!(
+            resolve_soloist(Some(explicit.clone()), Some(dir.path())),
+            explicit
+        );
+        assert_eq!(resolve_soloist(None, None), PathBuf::from(SOLOIST_EXE));
+    }
 
     #[test]
     fn existing_state_can_be_replaced_inside_a_unicode_directory() {

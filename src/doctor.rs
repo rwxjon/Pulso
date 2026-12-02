@@ -7,7 +7,8 @@ use crate::providers::spotify::SpotifyProvider;
 pub fn run(provider: &SpotifyProvider) -> Result<()> {
     println!("Pulso diagnostics\n");
     println!("State: {}", provider.config.data_dir.display());
-    println!("Cache: {}\n", provider.config.cache_dir.display());
+    println!("Cache: {}", provider.config.cache_dir.display());
+    println!("Soloist: {}\n", provider.config.soloist_bin.display());
 
     let mut engine_ready = false;
     match provider.version_command().output() {
@@ -17,7 +18,9 @@ pub fn run(provider: &SpotifyProvider) -> Result<()> {
         }
         Ok(_) => println!("[missing] Soloist could not report its version."),
         Err(_) => {
-            println!("[missing] Spotify Soloist. Install 1.4+ separately; see docs/SPOTIFY.md.")
+            println!(
+                "[missing] Spotify Soloist. Run scripts/install again, or see docs/INSTALL.md."
+            )
         }
     }
 
