@@ -49,7 +49,7 @@ write access to your library.
    1.4 or later; the [installer](INSTALL.md) downloads it for you. Open Pulso.
    Pulso launches Soloist when using Spotify and closes it on exit. On the
    Windows preview, the executable is named `soloist.exe`.
-2. If you have not saved the Soloist API key, open **Settings (6)** and press
+2. If you have not saved the Soloist API key, open **Services** and press
    **Shift+K**. The input is masked. Pulso also reuses a key saved with
    `pulso spotify setup`.
 3. Keep Pulso open and use the Spotify mobile app on the same Wi-Fi network.
@@ -92,10 +92,10 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Search requires authorization | Press Ctrl+L to authorize the catalog. |
 | Pulso does not appear in the web player's Connect menu | Pair first from the Spotify mobile app on the same Wi-Fi. |
 | Pulso does not appear in the mobile app | Keep Pulso open, check both devices are on the same network, and allow local-network access for Spotify on iOS. |
-| Soloist needs a key | Open Settings (6) and press Shift+K. |
-| Spotify refused pairing (`session_access_denied`) | Try a current [Soloist API key](https://developer.spotify.com/dashboard/soloist) from your Premium account. The maintainer recovered by generating a new key after creating the Web API app. Save it with Shift+K in Settings (6), then pair again. |
-| Librespot requires authorization | Press Enter on a track and approve audio. Use Settings → Shift+A to authorize it again. |
-| Audio connection failed | Open Settings (6) and press e to retry. With Soloist this restarts the running engine and reuses its saved session. |
+| Soloist needs a key | Open Services and press Shift+K. |
+| Spotify refused pairing (`session_access_denied`) | Try a current [Soloist API key](https://developer.spotify.com/dashboard/soloist) from your Premium account. The maintainer recovered by generating a new key after creating the Web API app. Save it with Shift+K in Services, then pair again. |
+| Librespot requires authorization | Press Enter on a track and approve audio. Use Services → Shift+A to authorize it again. |
+| Audio connection failed | Open Services and press e to retry. With Soloist this restarts the running engine and reuses its saved session. |
 | Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
 | Spotify did not return the audio key in time | Check the network connection and retry the track. |
 | Spotify did not offer a supported audio format | Try another Spotify track. |

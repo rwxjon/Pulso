@@ -2,15 +2,50 @@
 
 🎵 Your music. Your terminal.
 
-Pulso is a full-screen music player written in Rust. Open `pulso` and stay in one
-terminal. Search Spotify, browse your library, manage the queue, or play local
-FLAC, MP3, and Ogg Vorbis files.
+Pulso is a full-screen music player for the terminal, written in Rust. It is a
+single interface for your music services: search, browse your library, manage
+the queue, and control playback without leaving the terminal. It starts with
+Spotify and local files; more services are on the [roadmap](docs/ROADMAP.md).
 
-## Quick start
+![Pulso playing a track from Liked songs](docs/images/player.svg)
+
+<sub>Screenshots use sample data. They are generated from the real interface;
+see [Development](#development).</sub>
+
+## Features
+
+- **Search** tracks, albums, artists, and playlists, and open any collection.
+- **Your Spotify library:** liked songs, playlists, and recently played, with pagination.
+- **Queue and playback:** play, pause, seek, volume, shuffle, repeat, and add to queue.
+- **Now Playing** with album artwork (native graphics in Kitty, Ghostty, WezTerm,
+  Foot and others), progress, and optional playback bars.
+- **Services view** with each connected service and its state, and the actions to fix it.
+- **Local files** on Linux: FLAC, MP3, and Ogg Vorbis with tags, in the same player.
+- **Keyboard first**, with Vim-style movement, list filtering, item actions, and mouse support.
+- **Linux media keys** through MPRIS, and shell commands for scripts.
+
+| Search | Services | Keyboard help |
+| --- | --- | --- |
+| ![Searching albums](docs/images/search.svg) | ![Services view](docs/images/services.svg) | ![Keyboard shortcuts](docs/images/help.svg) |
+
+## Requirements
+
+- **Spotify Premium**, a free [Spotify developer app](https://developer.spotify.com/dashboard),
+  and a [Soloist API key](https://developer.spotify.com/dashboard/soloist).
+- A terminal of at least 72 × 22 characters.
+
+| Platform | Status |
+| --- | --- |
+| Linux x86_64 / arm64 | Tested. Spotify, local files, and media keys |
+| macOS Apple Silicon | Spotify preview; real-device verification pending |
+| Windows x64 | Spotify preview; real-device verification pending |
+| macOS Intel | Builds, but Spotify publishes no Soloist for it |
+
+## Install
 
 Clone the repository and run the installer. It checks what is missing (Rust,
 the C build tools, Spotify Soloist), asks before installing each piece, builds
-Pulso, and tells you the last steps.
+Pulso, and prints the last steps.
 
 **macOS and Linux**
 
@@ -28,144 +63,91 @@ cd Pulso
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-Then open a new terminal and run `pulso`. Spotify playback needs Premium, a
-Soloist API key, and a Spotify developer app; the installer prints the links.
-Use `--dry-run` (`-DryRun` on Windows) to see what it would do first. See the
-[installation guide](docs/INSTALL.md) for manual steps, updates, and uninstalling.
+Add `--dry-run` (`-DryRun` on Windows) to see what it would do first. The
+[installation guide](docs/INSTALL.md) covers manual installation and uninstalling.
 
-Linux is the tested desktop target. Apple Silicon macOS and x64 Windows are a
-Spotify preview: real-account pairing and playback there still need verification.
-Local playback, the embedded librespot engine, and system media keys are Linux features.
-Spotify does not publish Soloist for Intel Macs.
+## First run
 
-## Inside Pulso
+1. **Create a Spotify app** at <https://developer.spotify.com/dashboard> and add
+   this redirect URI:
 
-- **Search:** tracks, albums, artists, and playlists. Open collections, play results,
-  and filter the items loaded in any list.
-- **Liked songs, playlists, recently played:** your real Spotify library, with pagination.
-- **Queue:** upcoming tracks in playback order. Add a song with `a` or skip to
-  the next queued track with `n`.
-- **Now playing:** title, artist, album, available Spotify artwork, elapsed time,
-  progress, volume, shuffle, and repeat.
-- **Settings:** connect the catalog, authorize playback, and retry audio.
-- **Local files:** browse folders and play mono or stereo FLAC, MP3, and Ogg Vorbis
-  with embedded tags.
-- **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.
+   ```text
+   http://127.0.0.1:8898/callback
+   ```
 
-Pulso starts with [Gruvbox Dark](https://github.com/morhetz/gruvbox). In
-Settings (**6**), press **t** to switch between Gruvbox and Classic. Pulso
-remembers the selected theme.
+2. **Open a new terminal and run `pulso`.** Press **Enter** at the sign-in prompt,
+   paste the app's Client ID (never the client secret), and approve access in the
+   browser. Pulso picks up the response by itself.
+3. **Add the Soloist key.** Open **Services** in the sidebar and press **Shift+K**.
+4. **Pair once.** In the Spotify mobile app, on the same Wi-Fi, open the device
+   picker and choose **Pulso**. Later launches reuse the session.
 
-Network requests and audio events are processed outside the drawing loop. Pulso
-updates progress twice per second, or up to ten times per second while the
-playback bars are visible. Local audio bars show the signal level from decoded
-audio. Spotify bars are a playback animation.
-Press **v** to hide or show the bars. Pulso remembers the setting.
+Select a track and press **Enter** to play it. See the [Spotify guide](docs/SPOTIFY.md)
+for details and troubleshooting.
 
-## Play local files
+## Using Pulso
 
-Press **7** for Local files. Open a folder with **Ctrl+O** and press **Enter**
-on an audio file to play it. **Space** pauses or resumes, **← / →** seek, and
-**− / +** adjust volume. Press **Backspace** to open the parent folder.
-Pulso remembers the local volume and the last folder you opened while browsing.
+The sidebar lists the views with their number keys. Services and Settings sit
+at the bottom.
 
-Open the browser directly with `pulso --music-dir ~/Music`, or set
-`PULSO_MUSIC_DIR`. Local playback uses the default audio output and works
-with the Spotify account disconnected.
+| View | What it shows |
+| --- | --- |
+| Search | Search Spotify; `[` / `]` switches between tracks, albums, artists, and playlists |
+| Liked songs, Playlists, Recently played | Your Spotify library |
+| Queue | Upcoming tracks in playback order |
+| Local files | Folders and audio files on this computer (Linux) |
+| Services | Accounts, audio engine, Soloist build, and Pulso version |
+| Settings | Theme, playback bars, and local volume |
 
-## Spotify setup
-
-1. **Connect search and your library.** On first launch, Search shows a Spotify
-   sign-in prompt. Press **Enter** on the prompt or **Ctrl+L** to begin. Confirm
-   your Spotify Web API application's public Client ID, approve access in the
-   browser on the same computer, then return to Pulso.
-2. **Pair audio.** If prompted for a Soloist API key, open Settings (**6**) and
-   press **Shift+K**. Keep Pulso open and use the Spotify mobile app on the same
-   Wi-Fi network. In the app's device picker, select **Pulso**. Pulso reuses
-   the saved session on later launches.
-   Select a track in the terminal and press **Enter** to play it.
-
-Register this exact redirect URI in your Spotify application:
-
-```text
-http://127.0.0.1:8898/callback
-```
-
-Pulso receives the browser's redirect automatically on that local address and
-confirms sign-in in the terminal. It refreshes your session on later launches.
-
-See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
-
-## Controls
+Press **?** for every shortcut. The most used ones:
 
 | Key | Action |
 | --- | --- |
-| `/` | Focus search; Enter submits, Esc cancels |
-| `1`–`7` | Search, liked songs, playlists, queue, recent, settings, local files |
-| `Tab` | Switch sidebar / results |
-| `↑` / `↓`, `j` / `k` | Move selection |
-| `Enter` | Start sign-in at the setup prompt, open a collection, or play a track |
-| `Ctrl+Enter` | Play selected collection where the terminal supports it |
-| `Backspace` | Previous collection |
-| `PageDown` | Move down / load the next page |
-| `f` | Filter loaded items by title, artist, or album. Enter keeps the filter, Esc clears it |
-| `m` / `M` | Open available actions for the selected or now-playing item |
-| `[` / `]` | Previous / next search category |
+| `/` | Search |
+| `Enter` | Open a collection or play a track |
 | `Space` | Play / pause |
-| `n` / `p` | Next / previous track |
-| `←` / `→` | Seek backward / forward 10 seconds |
-| `−` / `+` | Volume down / up |
-| `s` / `r` | Shuffle / cycle repeat mode |
-| `v` | Show or hide playback bars |
-| `c` | Open the playing track's cover when available |
-| `t` in Settings | Switch between Gruvbox and Classic |
-| `a` | Add selected track to queue |
-| `Ctrl+L` | Connect or reconnect catalog account |
-| `Ctrl+O` | Open a folder in Local files, or a Spotify link in other views |
-| `Ctrl+R` | Reload the current catalog view |
-| `?` | Help |
-| `q` / `Ctrl+C` | Quit |
+| `n` / `p` | Next / previous |
+| `←` / `→` | Seek 10 seconds |
+| `−` / `+` | Volume |
+| `f` | Filter the loaded list |
+| `m` | Actions for the selected item (open album or artist, copy link, queue) |
+| `a` | Add to queue |
+| `Tab` | Switch between sidebar and list |
+| `q` | Quit |
 
-The playback strip also has clickable controls. Click the progress bar to
-seek directly. **Loop** cycles through off, collection, and single-track repeat.
-Album artwork uses native terminal graphics when running directly in a
-recognized terminal such as Kitty, Ghostty, WezTerm, or Foot. Other terminals
-use colored text cells. Press **c** for a larger view in either mode.
-While a filter is active, **PageDown** can load the next catalog page and apply
-the same filter to it. Copying a Spotify link from the actions menu requires
-terminal clipboard support (OSC 52).
+The playback strip has clickable buttons, and clicking the progress bar seeks.
 
-On Linux desktops with an MPRIS-compatible media controller and a D-Bus session,
-hardware media keys control Pulso while its terminal is open.
+### Local files
 
-## Quality
+On Linux, open **Local files**, press **Ctrl+O** to choose a folder, and **Enter**
+on a file to play it. Start there directly with `pulso --music-dir ~/Music`.
+Local playback works with the Spotify account disconnected.
 
-Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium.
-Choose the device quality in Spotify. Pulso's playback controls do not report
-the delivered stream quality. The optional `--spotify-engine librespot` requests
-Spotify's 320 kbps lossy quality setting.
+## Configuration
 
+Settings you change in the app are saved automatically. For custom folders, the
+audio engine, environment variables, the files Pulso keeps, and the hosts it
+connects to, see the [configuration guide](docs/CONFIGURATION.md).
+
+## Updates
+
+```sh
+./scripts/install.sh --update
+```
+
+On Windows, use `-Update`. The update pulls the latest version (it stops if you
+have local changes), rebuilds Pulso, and refreshes Soloist when its build is
+close to expiring. Pulso shows in **Services** when a new version is available
+and how many days the Soloist build has left; Soloist builds expire after 90 days.
+
+## Audio quality
+
+Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium; choose
+the device quality in Spotify. Pulso does not report the delivered stream
+quality. The optional librespot engine requests Spotify's 320 kbps lossy setting.
 Local audio is decoded at its source sample rate and sent as 32-bit integer PCM.
-The header shows the codec and sample rate, plus the source bit depth for FLAC
-when available. System mixing, volume, and audio hardware determine the final output.
 
-## Configuration and development
-
-Terminal preferences are kept in `preferences.json` in the state directory.
-
-| Platform | State | Audio cache |
-| --- | --- | --- |
-| Linux | `$XDG_DATA_HOME/pulso/spotify` or `~/.local/share/pulso/spotify` | `$XDG_CACHE_HOME/pulso/spotify` or `~/.cache/pulso/spotify` |
-| macOS | `~/Library/Application Support/Pulso/spotify` | `~/Library/Caches/Pulso/spotify` |
-| Windows | `%LOCALAPPDATA%\Pulso\data\spotify` | `%LOCALAPPDATA%\Pulso\cache\spotify` |
-
-Pulso limits the audio cache to 256 MiB by default. Set `PULSO_SOLOIST_BIN`,
-`PULSO_DATA_DIR`, `PULSO_CACHE_DIR`, or `PULSO_SPOTIFY_CLIENT_ID` to override defaults.
-`.env` files are not automatically loaded.
-
-On Linux, set `PULSO_SPOTIFY_ENGINE=librespot` to change the audio engine.
-`pulso ui` explicitly opens the same default player. Soloist shell utilities
-such as `pulso now --json` and `pulso play` are also available.
+## Development
 
 ```sh
 cargo fmt --all -- --check
@@ -173,11 +155,14 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Tests use synthetic data; they do not sign in to a real account or play music.
+After changing the interface, regenerate the screenshots with
+`cargo test screenshots -- --ignored`.
+
 Read the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), and
-[contribution guide](CONTRIBUTING.md). Tests use synthetic data;
-they do not authenticate a real account or play music.
+[contribution guide](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). Soloist is Spotify's separate binary and is never bundled with
+[MIT](LICENSE). Soloist is Spotify's separate program and is never bundled with
 Pulso. Pulso is an independent project and is not affiliated with Spotify.
