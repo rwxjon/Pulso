@@ -1,5 +1,7 @@
 mod preferences;
+mod theme;
 mod view;
+use theme::Theme;
 use view::draw;
 
 use std::{
@@ -21,9 +23,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{
-    Terminal, backend::CrosstermBackend, layout::Rect, style::Color, widgets::TableState,
-};
+use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect, widgets::TableState};
 use serde_json::{Value, json};
 
 use crate::{
@@ -34,15 +34,6 @@ use crate::{
     player::{self, Player},
 };
 
-const BG: Color = Color::Rgb(12, 15, 23);
-const PANEL: Color = Color::Rgb(17, 22, 32);
-const BORDER: Color = Color::Rgb(40, 49, 65);
-const TEXT: Color = Color::Rgb(226, 232, 242);
-const MUTED: Color = Color::Rgb(121, 136, 158);
-const GREEN: Color = Color::Rgb(130, 231, 186);
-const PURPLE: Color = Color::Rgb(190, 169, 250);
-const RED: Color = Color::Rgb(246, 139, 151);
-const ACTIVE: Color = Color::Rgb(27, 51, 47);
 const LOCAL_NAV: usize = 6;
 const NAV: [&str; 7] = [
     "Search",
@@ -373,6 +364,7 @@ struct App {
     local_id: u64,
     local_volume: u64,
     local_format: String,
+    theme: Theme,
     show_waveform: bool,
     preference_writer: Option<preferences::Writer>,
     waveform_drawn: bool,
@@ -427,6 +419,7 @@ impl App {
             local_id: 0,
             local_volume: 100,
             local_format: String::new(),
+            theme: Theme::default(),
             show_waveform: true,
             preference_writer: None,
             waveform_drawn: false,
@@ -993,6 +986,10 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('t') if self.nav == 5 && !ctrl => {
+                self.theme = self.theme.next();
+                self.save_preference(preferences::Change::Theme(self.theme));
+            }
             KeyCode::Char('v') if !ctrl => {
                 self.show_waveform = !self.show_waveform;
                 self.save_preference(preferences::Change::Waveform(self.show_waveform));
@@ -1393,6 +1390,7 @@ pub fn run(
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
     app.streaming_authorized = streaming_authorized;
+    app.theme = prefs.theme;
     app.show_waveform = prefs.show_waveform;
     app.local_volume = prefs.local_volume;
     if let Some(path) = prefs.local_folder().filter(|path| path.is_dir()) {
@@ -1505,7 +1503,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::Modifier;
+    use ratatui::style::{Color, Modifier};
 
     fn test_app() -> App {
         let (tx, _) = mpsc::channel();
@@ -1550,6 +1548,30 @@ mod tests {
             app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             assert!(app.modal.is_none());
         }
+    }
+
+    #[test]
+    fn gruvbox_is_default_and_settings_switch_the_palette() {
+        let mut app = test_app();
+        app.navigate(5);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(72, 22)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(
+            terminal.backend().buffer().cell((0, 0)).unwrap().bg,
+            Color::Rgb(40, 40, 40)
+        );
+        assert!(screen_text(&mut app, 72, 22).contains("Theme · Gruvbox"));
+
+        app.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(
+            terminal.backend().buffer().cell((0, 0)).unwrap().bg,
+            Color::Rgb(12, 15, 23)
+        );
+        assert!(screen_text(&mut app, 72, 22).contains("Theme · Classic"));
+
+        app.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+        assert_eq!(app.theme, Theme::Gruvbox);
     }
 
     #[test]

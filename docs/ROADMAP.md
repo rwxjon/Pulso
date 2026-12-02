@@ -56,6 +56,7 @@ Spotify catalog and audio authorization.
 - [x] Keep search controls in Search and give collection views more room.
 - [x] Display measured audio levels for local FLAC.
 - [x] Remember playback bars, local volume, and the last browsed folder.
+- [x] Default to Gruvbox Dark and remember the selected color theme.
 - [x] Read current playlist items and display catalog errors inline.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
 - [ ] Keyboard rebinding and more playback preferences.

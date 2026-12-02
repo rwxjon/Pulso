@@ -39,6 +39,7 @@ prevent a late response from replacing a newer search or another library view.
 | --- | --- |
 | `tui/mod.rs` | Input modes, navigation, dialogs, request dispatch, and view state. |
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
+| `tui/theme.rs` | Gruvbox and Classic color palettes. |
 | `tui/preferences.rs` | Playback preferences and serialized background writes. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
@@ -116,7 +117,7 @@ second when enabled. Spotify uses an animation driven by the playback position.
 The animation stops when playback pauses. Pressing `v` hides the bars and
 disables peak calculation for local FLAC.
 
-Playback bars, local volume, and the last browsed folder are saved in
+The color theme, playback bars, local volume, and the last browsed folder are saved in
 `preferences.json` under the profile data directory. A background writer
 merges changed fields under a lock before replacing the file atomically.
 The `--music-dir` option selects the initial folder for that launch.

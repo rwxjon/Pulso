@@ -10,25 +10,21 @@ use ratatui::{
     },
 };
 
-const PLAYER_BG: Color = Color::Rgb(20, 29, 42);
-const METER_COLORS: [Color; 4] = [
-    PURPLE,
-    Color::Rgb(141, 183, 250),
-    Color::Rgb(118, 209, 224),
-    GREEN,
-];
+use super::theme::Palette;
+
 const BAR_GLYPHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
-fn panel(title: &str) -> Block<'_> {
+fn panel<'a>(palette: &Palette, title: &'a str) -> Block<'a> {
     Block::default()
-        .title(Line::from(title).fg(MUTED))
+        .title(Line::from(title).fg(palette.muted))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(BORDER))
-        .style(Style::default().bg(PANEL))
+        .border_style(Style::default().fg(palette.border))
+        .style(Style::default().bg(palette.panel))
 }
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
+    let palette = app.theme.palette();
     let area = frame.area();
     app.setup_button = Rect::default();
     app.transport_buttons.fill(Rect::default());
@@ -37,7 +33,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     app.sidebar_rect = Rect::default();
     app.waveform_drawn = false;
     frame.render_widget(
-        Block::default().style(Style::default().bg(BG).fg(TEXT)),
+        Block::default().style(
+            Style::default()
+                .bg(palette.background)
+                .fg(palette.foreground),
+        ),
         area,
     );
     if area.width < 72 || area.height < 22 {
@@ -46,7 +46,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 "PULSO\n\nMake the terminal at least 72 columns × 22 rows.\nPress q to quit.",
             )
             .alignment(Alignment::Center)
-            .style(Style::default().fg(GREEN)),
+            .style(Style::default().fg(palette.accent)),
             area,
         );
         return;
@@ -62,8 +62,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let head = Layout::horizontal([Constraint::Fill(1), Constraint::Length(58)]).split(rows[0]);
     frame.render_widget(
         Line::from(vec![
-            Span::styled(" ▂▄▆  ", Style::default().fg(GREEN)),
-            Span::styled("PULSO", Style::default().fg(TEXT).bold()),
+            Span::styled(" ▂▄▆  ", Style::default().fg(palette.accent)),
+            Span::styled("PULSO", Style::default().fg(palette.foreground).bold()),
         ]),
         head[0],
     );
@@ -82,13 +82,16 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         }
     };
     let status = if app.audio_problem().is_some() {
-        Some(("Audio needs attention", RED))
+        Some(("Audio needs attention", palette.error))
     } else {
-        audio_hint.map(|(status, _)| (status, MUTED))
+        audio_hint.map(|(status, _)| (status, palette.muted))
     };
-    let mut source_line = vec![Span::raw(source).fg(GREEN).bold()];
+    let mut source_line = vec![Span::raw(source).fg(palette.accent).bold()];
     if let Some((status, color)) = status {
-        source_line.extend([Span::raw("   /   ").fg(BORDER), Span::raw(status).fg(color)]);
+        source_line.extend([
+            Span::raw("   /   ").fg(palette.border),
+            Span::raw(status).fg(color),
+        ]);
     }
     frame.render_widget(Line::from(source_line).right_aligned(), head[1]);
     let body = Layout::horizontal([
@@ -111,60 +114,76 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     };
     let shortcuts = if app.needs_catalog_setup() {
         vec![
-            Span::styled(" Ctrl+L ", Style::default().bg(ACTIVE).fg(GREEN).bold()),
+            Span::styled(
+                " Ctrl+L ",
+                Style::default()
+                    .bg(palette.selected)
+                    .fg(palette.accent)
+                    .bold(),
+            ),
             Span::raw(" set up Spotify   "),
-            Span::styled("7", Style::default().fg(GREEN)),
+            Span::styled("7", Style::default().fg(palette.accent)),
             Span::raw(" local files   "),
-            Span::styled("?", Style::default().fg(GREEN)),
+            Span::styled("?", Style::default().fg(palette.accent)),
             Span::raw(" help   "),
-            Span::styled("q", Style::default().fg(GREEN)),
+            Span::styled("q", Style::default().fg(palette.accent)),
             Span::raw(" quit"),
         ]
     } else if app.nav == LOCAL_NAV {
         vec![
-            Span::styled("Enter", Style::default().fg(GREEN)),
+            Span::styled("Enter", Style::default().fg(palette.accent)),
             Span::raw(" open/play  "),
-            Span::styled("Ctrl+O", Style::default().fg(GREEN)),
+            Span::styled("Ctrl+O", Style::default().fg(palette.accent)),
             Span::raw(" folder  "),
-            Span::styled("Space", Style::default().fg(GREEN)),
+            Span::styled("Space", Style::default().fg(palette.accent)),
             Span::raw(" play/pause  "),
-            Span::styled("v", Style::default().fg(GREEN)),
+            Span::styled("v", Style::default().fg(palette.accent)),
             Span::raw(" bars  "),
-            Span::styled("?", Style::default().fg(GREEN)),
+            Span::styled("?", Style::default().fg(palette.accent)),
             Span::raw(" help"),
         ]
     } else {
         vec![
-            Span::styled(" / ", Style::default().fg(GREEN)),
+            Span::styled(" / ", Style::default().fg(palette.accent)),
             Span::raw("search  "),
-            Span::styled("Space", Style::default().fg(GREEN)),
+            Span::styled("Space", Style::default().fg(palette.accent)),
             Span::raw(" play/pause  "),
-            Span::styled("Enter", Style::default().fg(GREEN)),
+            Span::styled("Enter", Style::default().fg(palette.accent)),
             Span::raw(" open/play  "),
-            Span::styled("Tab", Style::default().fg(GREEN)),
+            Span::styled("Tab", Style::default().fg(palette.accent)),
             Span::raw(" navigate  "),
-            Span::styled("v", Style::default().fg(GREEN)),
+            Span::styled("v", Style::default().fg(palette.accent)),
             Span::raw(" bars  "),
-            Span::styled("?", Style::default().fg(GREEN)),
+            Span::styled("?", Style::default().fg(palette.accent)),
             Span::raw(" help  "),
-            Span::styled("q", Style::default().fg(GREEN)),
+            Span::styled("q", Style::default().fg(palette.accent)),
             Span::raw(" quit"),
         ]
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(message).fg(if app.error { RED } else { MUTED }),
+            Line::from(message).fg(if app.error {
+                palette.error
+            } else {
+                palette.muted
+            }),
             Line::from(shortcuts),
         ]),
         rows[3],
     );
     if let Some(modal) = &app.modal {
-        draw_modal(frame, modal, app.error.then_some(app.message.as_str()));
+        draw_modal(
+            frame,
+            palette,
+            modal,
+            app.error.then_some(app.message.as_str()),
+        );
     }
 }
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
-    frame.render_widget(panel(" LIBRARY "), area);
+    let palette = app.theme.palette();
+    frame.render_widget(panel(palette, " LIBRARY "), area);
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
     let footer = if inner.height >= 12 { 4 } else { 0 };
     let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(footer)]).split(inner);
@@ -173,13 +192,13 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         .enumerate()
         .map(|(i, name)| {
             ListItem::new(Line::from(vec![
-                Span::styled(format!(" {}  ", i + 1), Style::default().fg(MUTED)),
+                Span::styled(format!(" {}  ", i + 1), Style::default().fg(palette.muted)),
                 Span::raw(*name),
             ]))
             .style(if i == app.nav {
-                Style::default().fg(GREEN)
+                Style::default().fg(palette.accent)
             } else {
-                Style::default().fg(TEXT)
+                Style::default().fg(palette.foreground)
             })
         })
         .collect::<Vec<_>>();
@@ -204,8 +223,8 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(
         List::new(items).highlight_style(
             Style::default()
-                .bg(ACTIVE)
-                .fg(GREEN)
+                .bg(palette.selected)
+                .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         rows[0],
@@ -213,14 +232,18 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(" ────────────────").fg(BORDER),
+            Line::from(" ────────────────").fg(palette.border),
             Line::from(if app.signed_in {
                 " ● Catalog connected"
             } else {
                 " ◌ Connect Spotify"
             })
-            .fg(if app.signed_in { GREEN } else { MUTED }),
-            Line::from(" Ctrl+L  Account").fg(MUTED),
+            .fg(if app.signed_in {
+                palette.accent
+            } else {
+                palette.muted
+            }),
+            Line::from(" Ctrl+L  Account").fg(palette.muted),
         ]),
         rows[1],
     );
@@ -247,6 +270,7 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_browse_header(frame: &mut Frame, app: &App, area: Rect) -> Rect {
+    let palette = app.theme.palette();
     let parts = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(if app.nav == LOCAL_NAV { 1 } else { 2 }),
@@ -264,24 +288,31 @@ fn draw_browse_header(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     };
     frame.render_widget(
         Paragraph::new(prompt)
-            .style(Style::default().fg(if app.search_edit { TEXT } else { MUTED }))
+            .style(Style::default().fg(if app.search_edit {
+                palette.foreground
+            } else {
+                palette.muted
+            }))
             .block(
-                panel(if app.nav == LOCAL_NAV {
-                    " FOLDER "
-                } else {
-                    " DISCOVER "
-                })
+                panel(
+                    palette,
+                    if app.nav == LOCAL_NAV {
+                        " FOLDER "
+                    } else {
+                        " DISCOVER "
+                    },
+                )
                 .border_style(Style::default().fg(if app.search_edit {
-                    GREEN
+                    palette.accent
                 } else {
-                    BORDER
+                    palette.border
                 })),
             ),
         parts[0],
     );
     if app.nav == LOCAL_NAV {
         frame.render_widget(
-            Paragraph::new(" Backspace  Parent directory").fg(MUTED),
+            Paragraph::new(" Backspace  Parent directory").fg(palette.muted),
             parts[1],
         );
     } else {
@@ -293,9 +324,12 @@ fn draw_browse_header(frame: &mut Frame, app: &App, area: Rect) -> Rect {
                     Span::styled(
                         format!(" {label} "),
                         if i == app.search_type {
-                            Style::default().bg(ACTIVE).fg(GREEN).bold()
+                            Style::default()
+                                .bg(palette.selected)
+                                .fg(palette.accent)
+                                .bold()
                         } else {
-                            Style::default().fg(MUTED)
+                            Style::default().fg(palette.muted)
                         },
                     ),
                     Span::raw("  "),
@@ -308,6 +342,7 @@ fn draw_browse_header(frame: &mut Frame, app: &App, area: Rect) -> Rect {
 }
 
 fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
+    let palette = app.theme.palette();
     let panel_title = if app.content.title.is_empty() {
         " Music ".into()
     } else {
@@ -366,15 +401,23 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
         } else {
             ("Nothing here yet", vec!["Try another search or view."])
         };
-        let block = panel(&panel_title);
+        let block = panel(palette, &panel_title);
         let inner = block.inner(list);
         frame.render_widget(block, list);
         let mut text = vec![
             Line::from(title)
-                .fg(if load_error.is_some() { RED } else { TEXT })
+                .fg(if load_error.is_some() {
+                    palette.error
+                } else {
+                    palette.foreground
+                })
                 .bold(),
         ];
-        text.extend(lines.into_iter().map(|line| Line::from(line).fg(MUTED)));
+        text.extend(
+            lines
+                .into_iter()
+                .map(|line| Line::from(line).fg(palette.muted)),
+        );
         let message_rows = if load_error.is_some() {
             6
         } else {
@@ -408,16 +451,20 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
             } else {
                 format!("{}", i + 1)
             })
-            .fg(if current { GREEN } else { MUTED }),
-            Cell::from(item.title.clone()).style(if current {
-                Style::default().fg(GREEN).bold()
+            .fg(if current {
+                palette.accent
             } else {
-                Style::default().fg(TEXT)
+                palette.muted
             }),
-            Cell::from(item.artist.clone()).fg(MUTED),
+            Cell::from(item.title.clone()).style(if current {
+                Style::default().fg(palette.accent).bold()
+            } else {
+                Style::default().fg(palette.foreground)
+            }),
+            Cell::from(item.artist.clone()).fg(palette.muted),
         ];
         if show_album {
-            cells.push(Cell::from(item.album.clone()).fg(MUTED));
+            cells.push(Cell::from(item.album.clone()).fg(palette.muted));
         }
         cells.push(
             Cell::from(if item.duration_ms > 0 {
@@ -425,7 +472,7 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
             } else {
                 kind.into()
             })
-            .fg(MUTED),
+            .fg(palette.muted),
         );
         Row::new(cells)
     });
@@ -443,7 +490,7 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
     header.push("TIME");
     app.content.selected = app.content.selected.min(app.content.items.len() - 1);
     app.table.select(Some(app.content.selected));
-    let block = panel(&panel_title);
+    let block = panel(palette, &panel_title);
     let inner = block.inner(list);
     app.list_rect = Rect::new(
         inner.x,
@@ -453,9 +500,9 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
     );
     frame.render_stateful_widget(
         Table::new(rows, widths)
-            .header(Row::new(header).fg(MUTED).bottom_margin(1))
+            .header(Row::new(header).fg(palette.muted).bottom_margin(1))
             .column_spacing(1)
-            .row_highlight_style(Style::default().bg(ACTIVE))
+            .row_highlight_style(Style::default().bg(palette.selected))
             .highlight_symbol("▎")
             .block(block),
         list,
@@ -464,7 +511,8 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
 }
 
 fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = panel(" ACCOUNT SETUP ").border_style(Style::default().fg(GREEN));
+    let palette = app.theme.palette();
+    let block = panel(palette, " ACCOUNT SETUP ").border_style(Style::default().fg(palette.accent));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let rows = Layout::vertical([
@@ -476,20 +524,32 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     .flex(Flex::Center)
     .split(inner);
     frame.render_widget(
-        Paragraph::new("Set up Spotify").centered().fg(TEXT).bold(),
+        Paragraph::new("Set up Spotify")
+            .centered()
+            .fg(palette.foreground)
+            .bold(),
         rows[0],
     );
     frame.render_widget(
         Paragraph::new("Sign in to browse and play your music.")
             .centered()
-            .fg(MUTED),
+            .fg(palette.muted),
         rows[1],
     );
     let action = Line::from(vec![
-        Span::styled(" Enter / Ctrl+L ", Style::default().bg(GREEN).fg(BG).bold()),
+        Span::styled(
+            " Enter / Ctrl+L ",
+            Style::default()
+                .bg(palette.accent)
+                .fg(palette.background)
+                .bold(),
+        ),
         Span::styled(
             " Connect Spotify ",
-            Style::default().bg(ACTIVE).fg(GREEN).bold(),
+            Style::default()
+                .bg(palette.selected)
+                .fg(palette.accent)
+                .bold(),
         ),
     ]);
     let [button] = Layout::horizontal([Constraint::Length(action.width() as u16)])
@@ -500,53 +560,57 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
+    let palette = app.theme.palette();
     let soloist = app.spotify_engine == SpotifyEngine::Soloist;
     let waveform = if app.show_waveform { "On" } else { "Off" };
     let mut lines = vec![
-        Line::from("  PLAYBACK PREFERENCES").fg(GREEN).bold(),
-        Line::from(format!("  v        Playback bars · {waveform}")).fg(TEXT),
-        Line::from(format!("           Local volume · {}%", app.local_volume)).fg(MUTED),
+        Line::from(vec![
+            Span::raw("  t        ").fg(palette.accent),
+            Span::raw(format!("Theme · {}", app.theme.name())).fg(palette.foreground),
+        ]),
+        Line::from(format!("  v        Playback bars · {waveform}")).fg(palette.foreground),
+        Line::from(format!("           Local volume · {}%", app.local_volume)).fg(palette.muted),
         Line::from(if soloist {
             "  SPOTIFY SOLOIST"
         } else {
             "  LIBRESPOT"
         })
-        .fg(GREEN)
+        .fg(palette.accent)
         .bold(),
         Line::from(if app.signed_in {
             "  Ctrl+L   Reconnect catalog · Connected"
         } else {
             "  Ctrl+L   Connect catalog"
         })
-        .fg(TEXT),
+        .fg(palette.foreground),
         Line::from(if soloist {
             "  e       Restart Soloist"
         } else {
             "  e       Connect or retry audio"
         })
-        .fg(TEXT),
+        .fg(palette.foreground),
         Line::from(if soloist {
             "  Shift+K Save the Soloist API key"
         } else {
             "  Shift+A Authorize audio again"
         })
-        .fg(TEXT),
+        .fg(palette.foreground),
     ];
     if area.height >= 11 {
         lines.extend([
-            Line::from("  Adjust local volume with − / + in Local files.").fg(MUTED),
+            Line::from("  Adjust local volume with − / + in Local files.").fg(palette.muted),
             Line::from(if soloist {
                 "  First use · select Pulso in the Spotify mobile app"
             } else {
                 "  Configured maximum bitrate · 320 kbps"
             })
-            .fg(MUTED),
+            .fg(palette.muted),
         ]);
     }
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(panel(" SETTINGS ")),
+            .block(panel(palette, " SETTINGS ")),
         area,
     );
 }
@@ -587,10 +651,11 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
 }
 
 fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<(&str, &str)>) {
+    let palette = app.theme.palette();
     frame.render_widget(
-        panel(" NOW PLAYING ")
-            .border_style(Style::default().fg(Color::Rgb(67, 87, 108)))
-            .style(Style::default().bg(PLAYER_BG)),
+        panel(palette, " NOW PLAYING ")
+            .border_style(Style::default().fg(palette.strong_border))
+            .style(Style::default().bg(palette.player)),
         area,
     );
     let inner = area.inner(ratatui::layout::Margin::new(2, 1));
@@ -621,9 +686,13 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(heading)
-                    .fg(if problem.is_some() { RED } else { GREEN })
+                    .fg(if problem.is_some() {
+                        palette.error
+                    } else {
+                        palette.accent
+                    })
                     .bold(),
-                Line::from(hint).fg(TEXT),
+                Line::from(hint).fg(palette.foreground),
             ])
             .wrap(Wrap { trim: true }),
             details,
@@ -650,22 +719,24 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
         .collect::<Vec<_>>()
         .join("  ·  ");
     let (state, state_color) = if app.playback.buffering {
-        ("◌ BUFFERING", PURPLE)
+        ("◌ BUFFERING", palette.secondary)
     } else if app.playback.playing {
-        ("▶ PLAYING", GREEN)
+        ("▶ PLAYING", palette.accent)
     } else if app.playback.ended {
-        ("■ FINISHED", MUTED)
+        ("■ FINISHED", palette.muted)
     } else {
-        ("Ⅱ PAUSED", MUTED)
+        ("Ⅱ PAUSED", palette.muted)
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(item.title.as_str()).fg(TEXT).bold(),
-            Line::from(subtitle).fg(MUTED),
+            Line::from(item.title.as_str())
+                .fg(palette.foreground)
+                .bold(),
+            Line::from(subtitle).fg(palette.muted),
             Line::from(vec![
                 Span::raw(state).fg(state_color).bold(),
                 Span::raw("   "),
-                Span::raw(format!("Volume {}%", app.playback.volume)).fg(MUTED),
+                Span::raw(format!("Volume {}%", app.playback.volume)).fg(palette.muted),
             ]),
         ]),
         metadata,
@@ -678,7 +749,7 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
     ])
     .spacing(1)
     .areas(progress);
-    frame.render_widget(Line::from(time(pos)).fg(TEXT), elapsed);
+    frame.render_widget(Line::from(time(pos)).fg(palette.foreground), elapsed);
     let ratio = if item.duration_ms > 0 {
         app.seek_bar = seek;
         pos as f64 / item.duration_ms as f64
@@ -689,17 +760,20 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
         LineGauge::default()
             .label("")
             .ratio(ratio.clamp(0.0, 1.0))
-            .filled_style(Style::default().fg(GREEN))
-            .unfilled_style(Style::default().fg(Color::Rgb(67, 87, 108))),
+            .filled_style(Style::default().fg(palette.accent))
+            .unfilled_style(Style::default().fg(palette.strong_border)),
         seek,
     );
     frame.render_widget(
-        Line::from(time(item.duration_ms)).right_aligned().fg(MUTED),
+        Line::from(time(item.duration_ms))
+            .right_aligned()
+            .fg(palette.muted),
         duration,
     );
 }
 
 fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
+    let palette = app.theme.palette();
     let [caption, meter] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(area.height.saturating_sub(1).min(3)),
@@ -714,7 +788,7 @@ fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         "PLAYBACK MOTION"
     };
-    frame.render_widget(Line::from(label).centered().fg(MUTED), caption);
+    frame.render_widget(Line::from(label).centered().fg(palette.muted), caption);
     let playing = app.playback.playing && !app.playback.buffering;
     let heights = match (playing, app.local_active) {
         (false, _) => [0; local::WAVEFORM_BARS],
@@ -730,7 +804,7 @@ fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
             break;
         }
         let steps = u16::from(height) * 8 * meter.height / u16::from(local::WAVEFORM_MAX);
-        let accent = METER_COLORS[index * METER_COLORS.len() / local::WAVEFORM_BARS];
+        let accent = palette.meter[index * palette.meter.len() / local::WAVEFORM_BARS];
         for row in 0..meter.height {
             let fill = steps.saturating_sub(row * 8).min(8) as usize;
             let y = meter.bottom() - 1 - row;
@@ -738,7 +812,7 @@ fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
                 if fill > 0 {
                     cell.set_symbol(BAR_GLYPHS[fill]).set_fg(accent);
                 } else if row == 0 {
-                    cell.set_symbol("·").set_fg(MUTED);
+                    cell.set_symbol("·").set_fg(palette.muted);
                 }
             }
         }
@@ -757,6 +831,7 @@ fn playback_motion(position_ms: u64) -> local::Waveform {
 }
 
 fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
+    let palette = app.theme.palette();
     let labels = [
         " Mix ",
         " Prev ",
@@ -793,10 +868,16 @@ fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
             _ => false,
         };
         let style = match (enabled, active, action) {
-            (false, _, _) => Style::default().fg(MUTED),
-            (true, _, Transport::TogglePlay) => Style::default().bg(GREEN).fg(BG).bold(),
-            (true, true, _) => Style::default().bg(ACTIVE).fg(GREEN).bold(),
-            _ => Style::default().bg(BORDER).fg(TEXT),
+            (false, _, _) => Style::default().fg(palette.muted),
+            (true, _, Transport::TogglePlay) => Style::default()
+                .bg(palette.accent)
+                .fg(palette.background)
+                .bold(),
+            (true, true, _) => Style::default()
+                .bg(palette.selected)
+                .fg(palette.accent)
+                .bold(),
+            _ => Style::default().bg(palette.border).fg(palette.foreground),
         };
         if enabled {
             app.transport_buttons[index] = rect;
@@ -805,7 +886,7 @@ fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
+fn draw_modal(frame: &mut Frame, palette: &Palette, modal: &Modal, error: Option<&str>) {
     let area = frame.area();
     let help = matches!(modal, Modal::Help);
     let width = area.width.saturating_sub(6).min(88);
@@ -927,7 +1008,10 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
             false,
         ),
     };
-    frame.render_widget(panel(title).border_style(Style::default().fg(PURPLE)), rect);
+    frame.render_widget(
+        panel(palette, title).border_style(Style::default().fg(palette.secondary)),
+        rect,
+    );
     let mut inner = rect.inner(ratatui::layout::Margin::new(2, 1));
     if help {
         let [body, footer] =
@@ -935,14 +1019,14 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
         frame.render_widget(
             Line::from(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
                 .right_aligned()
-                .fg(PURPLE),
+                .fg(palette.secondary),
             footer,
         );
         inner = body;
     }
     let mut text = lines
         .into_iter()
-        .map(|line| Line::from(line).fg(MUTED))
+        .map(|line| Line::from(line).fg(palette.muted))
         .collect::<Vec<_>>();
     if let Some(input) = input {
         let shown = if hidden {
@@ -959,11 +1043,11 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, error: Option<&str>) {
             .into_iter()
             .rev()
             .collect::<String>();
-        text.push(Line::from(format!("> {tail}▏")).fg(GREEN));
+        text.push(Line::from(format!("> {tail}▏")).fg(palette.accent));
     }
     if let Some(error) = error {
         text.push(Line::from(""));
-        text.push(Line::from(error).fg(RED));
+        text.push(Line::from(error).fg(palette.error));
     }
     frame.render_widget(
         Paragraph::new(Text::from(text)).wrap(Wrap { trim: false }),

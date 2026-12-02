@@ -13,11 +13,14 @@ use url::Url;
 
 use crate::config::{private_dir, private_json};
 
+use super::theme::Theme;
+
 const FILE: &str = "preferences.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub theme: Theme,
     pub show_waveform: bool,
     pub local_volume: u64,
     local_folder: Option<String>,
@@ -28,6 +31,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            theme: Theme::default(),
             show_waveform: true,
             local_volume: 100,
             local_folder: None,
@@ -58,6 +62,7 @@ impl Preferences {
 
     fn apply(&mut self, change: Change) {
         match change {
+            Change::Theme(theme) => self.theme = theme,
             Change::Waveform(show) => self.show_waveform = show,
             Change::LocalVolume(volume) => self.local_volume = volume.min(100),
             Change::LocalFolder(path) => {
@@ -70,6 +75,7 @@ impl Preferences {
 }
 
 pub(super) enum Change {
+    Theme(Theme),
     Waveform(bool),
     LocalVolume(u64),
     LocalFolder(PathBuf),
@@ -152,15 +158,18 @@ mod tests {
             &serde_json::json!({"future_setting": "keep"}),
         )
         .unwrap();
+        assert_eq!(Preferences::load(&dir).unwrap().theme, Theme::Gruvbox);
         let first = Writer::start(dir.clone());
         let second = Writer::start(dir.clone());
         first.save(Change::Waveform(false));
+        first.save(Change::Theme(Theme::Classic));
         first.save(Change::LocalFolder(folder.clone()));
         second.save(Change::LocalVolume(75));
         drop(first);
         drop(second);
 
         let loaded = Preferences::load(&dir).unwrap();
+        assert_eq!(loaded.theme, Theme::Classic);
         assert!(!loaded.show_waveform);
         assert_eq!(loaded.local_volume, 75);
         assert_eq!(loaded.local_folder(), Some(folder));
