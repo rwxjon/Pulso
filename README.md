@@ -6,25 +6,37 @@ Pulso is a full-screen music player written in Rust. Open `pulso` and stay in on
 terminal. Search Spotify, browse your library, manage the queue, or play local
 FLAC, MP3, and Ogg Vorbis files.
 
-## Open the player
+## Quick start
+
+Clone the repository and run the installer. It checks what is missing (Rust,
+the C build tools, Spotify Soloist), asks before installing each piece, builds
+Pulso, and tells you the last steps.
+
+**macOS and Linux**
 
 ```sh
-cargo install --path . --locked
-pulso
+git clone https://github.com/rwxjon/Pulso.git
+cd Pulso
+./scripts/install.sh
 ```
 
-Linux is the tested desktop target. Install the PulseAudio development package to build
-Pulso (`pulseaudio-libs-devel` on Fedora or `libpulse-dev` on Debian/Ubuntu).
-Spotify playback uses Premium and defaults to
-[Spotify Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates).
-Install Soloist 1.4 or later separately. Pulso starts and stops it when needed.
+**Windows** (PowerShell)
 
-The Spotify preview also targets Apple Silicon macOS and x64 Windows. Build on
-macOS with the Rust toolchain and Xcode Command Line Tools, or on Windows with
-Rust's MSVC toolchain and the Visual Studio C++ Build Tools. Put `soloist` or
-`soloist.exe` on your `PATH`, or point `PULSO_SOLOIST_BIN` at the executable.
-Real-account pairing and playback on macOS and Windows still need verification.
+```powershell
+git clone https://github.com/rwxjon/Pulso.git
+cd Pulso
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+Then open a new terminal and run `pulso`. Spotify playback needs Premium, a
+Soloist API key, and a Spotify developer app; the installer prints the links.
+Use `--dry-run` (`-DryRun` on Windows) to see what it would do first. See the
+[installation guide](docs/INSTALL.md) for manual steps, updates, and uninstalling.
+
+Linux is the tested desktop target. Apple Silicon macOS and x64 Windows are a
+Spotify preview: real-account pairing and playback there still need verification.
 Local playback, the embedded librespot engine, and system media keys are Linux features.
+Spotify does not publish Soloist for Intel Macs.
 
 ## Inside Pulso
 

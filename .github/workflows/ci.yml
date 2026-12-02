@@ -65,6 +65,51 @@ jobs:
           path: pulso-${{ matrix.target }}.*
           if-no-files-found: error
 
+  # Revisa los instaladores y los ejecuta de verdad en cada sistema (sin descargar Soloist).
+  installer:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ShellCheck
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/install.sh
+      - name: PSScriptAnalyzer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          $issues = Invoke-ScriptAnalyzer -Path scripts/install.ps1 -Severity Warning,Error -ExcludeRule PSAvoidUsingWriteHost
+          $issues | Format-Table -AutoSize
+          if ($issues) { exit 1 }
+      - name: Dry run
+        if: runner.os != 'Windows'
+        run: ./scripts/install.sh --dry-run
+      - name: Install (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: ./scripts/install.sh --yes --no-soloist
+      - name: Dry run (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\install.ps1 -DryRun
+      - name: Install (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\install.ps1 -Yes -NoSoloist
+      - name: Installed binary works
+        shell: bash
+        run: |
+          "$HOME/.cargo/bin/pulso" --version
+          "$HOME/.cargo/bin/pulso" paths
+
   # Vulnerabilidades (RustSec), licencias, duplicados y origen de dependencias. Ver deny.toml.
   deny:
     runs-on: ubuntu-latest

@@ -46,9 +46,9 @@ write access to your library.
 ## Pair Soloist and play
 
 1. Install [Spotify Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
-   1.4 or later and open Pulso. Pulso launches the installed executable when
-   using Spotify and closes it on exit. On the Windows preview, the executable is
-   named `soloist.exe`.
+   1.4 or later; the [installer](INSTALL.md) downloads it for you. Open Pulso.
+   Pulso launches Soloist when using Spotify and closes it on exit. On the
+   Windows preview, the executable is named `soloist.exe`.
 2. If you have not saved the Soloist API key, open **Settings (6)** and press
    **Shift+K**. The input is masked. Pulso also reuses a key saved with
    `pulso spotify setup`.
