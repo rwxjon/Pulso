@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "A lightweight terminal music player, starting with Spotify"
 license = "MIT"
@@ -13,6 +13,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "11.1", default-features = false }
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

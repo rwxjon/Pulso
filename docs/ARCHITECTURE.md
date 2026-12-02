@@ -45,7 +45,7 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
 | `tui/theme.rs` | Gruvbox and Classic color palettes. |
 | `tui/preferences.rs` | Playback preferences and serialized background writes. |
-| `tui/cover.rs` | Bounded Spotify cover downloads and thumbnail decoding. |
+| `tui/cover.rs` | Bounded Spotify cover downloads, terminal graphics, and text rendering. |
 | `tui/media.rs` | Linux MPRIS metadata and desktop commands over the session bus. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
@@ -126,8 +126,10 @@ worker reports peaks from its decoded output samples at most ten times per
 second when enabled. Spotify uses an animation driven by the playback position.
 The animation stops when playback pauses. Pressing `v` hides the bars and
 disables peak calculation for local files. When Spotify supplies a cover URL, a
-lazy worker fetches and downsizes the image. Rendering uses colored terminal
-cells and supports 256-color and truecolor terminals.
+lazy worker fetches and decodes the image with a 640-pixel long-edge limit.
+Recognized terminals use Kitty graphics, Sixel, or the iTerm2 inline protocol.
+Generic terminals and terminal multiplexers use smoothed quadrant blocks in
+256-color or truecolor mode.
 
 The MPRIS worker is present only while Pulso runs in a Linux session with D-Bus.
 It publishes now-playing metadata and passes desktop commands to the same

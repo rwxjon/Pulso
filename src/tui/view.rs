@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Flex, Layout},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{
         Block, BorderType, Borders, Cell, Clear, LineGauge, List, ListItem, ListState, Paragraph,
@@ -171,7 +171,9 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         ]),
         rows[3],
     );
-    if let Some(modal) = &app.modal {
+    if matches!(app.modal, Some(Modal::Cover)) {
+        draw_cover_modal(frame, app);
+    } else if let Some(modal) = &app.modal {
         draw_modal(frame, app, modal);
     }
 }
@@ -748,11 +750,15 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
         && metadata.width >= 58
         && metadata.height >= 3
     {
-        let [cover, text] =
-            Layout::horizontal([Constraint::Length(metadata.height * 2), Constraint::Fill(1)])
-                .spacing(2)
-                .areas(metadata);
-        draw_cover(frame, cover, image, app.cover_truecolor);
+        let [cover, text] = Layout::horizontal([
+            Constraint::Length(app.cover_display.inline_width(metadata.height)),
+            Constraint::Fill(1),
+        ])
+        .spacing(2)
+        .areas(metadata);
+        if app.modal.is_none() {
+            app.cover_display.draw(frame, cover, image);
+        }
         text
     } else {
         metadata
@@ -820,43 +826,6 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
             .fg(palette.muted),
         duration,
     );
-}
-
-fn draw_cover(frame: &mut Frame, area: Rect, image: &image::RgbImage, truecolor: bool) {
-    if area.is_empty() || image.width() == 0 || image.height() == 0 {
-        return;
-    }
-    let source_width = image.width();
-    let source_height = image.height();
-    let max_width = u32::from(area.width).min(source_width);
-    let max_height = (u32::from(area.height) * 2).min(source_height);
-    let width = max_width
-        .min(max_height * source_width / source_height)
-        .max(1);
-    let height = max_height.min(width * source_height / source_width).max(1);
-    let rows = height.div_ceil(2);
-    let x = area.x + (area.width - width as u16) / 2;
-    let y = area.y + (area.height - rows as u16) / 2;
-    let pixel = |column, row| {
-        let image::Rgb([r, g, b]) =
-            *image.get_pixel(column * source_width / width, row * source_height / height);
-        if truecolor {
-            Color::Rgb(r, g, b)
-        } else {
-            let level = |channel| -> u8 { ((u16::from(channel) * 5 + 127) / 255) as u8 };
-            Color::Indexed(16 + 36 * level(r) + 6 * level(g) + level(b))
-        }
-    };
-    let buffer = frame.buffer_mut();
-    for row in 0..rows {
-        for column in 0..width {
-            let cell = &mut buffer[(x + column as u16, y + row as u16)];
-            cell.set_symbol("▀").set_fg(pixel(column, row * 2));
-            if row * 2 + 1 < height {
-                cell.set_bg(pixel(column, row * 2 + 1));
-            }
-        }
-    }
 }
 
 fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -973,6 +942,44 @@ fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+fn draw_cover_modal(frame: &mut Frame, app: &mut App) {
+    let palette = app.theme.palette();
+    let area = frame.area();
+    let width = area.width.saturating_sub(6).min(100);
+    let height = area.height.saturating_sub(4).min(50);
+    let rect = Rect::new(
+        (area.width - width) / 2,
+        (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let block = panel(palette, " COVER ");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let [header, art, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Line::from(app.playback.item.title.as_str()).centered(),
+        header,
+    );
+    if let Some(image) = &app.cover_image {
+        app.cover_display.draw(frame, art, image);
+    } else {
+        let message = if app.cover_loading {
+            "Loading cover…"
+        } else {
+            "No cover is available for this track."
+        };
+        frame.render_widget(Line::from(message).centered().fg(palette.muted), art);
+    }
+    frame.render_widget(Line::from("Esc Close").centered().fg(palette.muted), footer);
+}
+
 fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
     let palette = app.theme.palette();
     let error = app.error.then_some(app.message.as_str());
@@ -981,7 +988,6 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
     let width = area.width.saturating_sub(6).min(88);
     let max_height = match modal {
         Modal::Help => 24,
-        Modal::Cover => 32,
         Modal::Actions(menu) => menu.actions.len() as u16 + 5,
         _ => 18,
     };
@@ -994,33 +1000,7 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
     );
     frame.render_widget(Clear, rect);
     let (title, lines, input, hidden) = match modal {
-        Modal::Cover => {
-            let block = panel(palette, " COVER ");
-            let inner = block.inner(rect);
-            frame.render_widget(block, rect);
-            let [header, art, footer] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Fill(1),
-                Constraint::Length(1),
-            ])
-            .areas(inner);
-            frame.render_widget(
-                Line::from(app.playback.item.title.as_str()).centered(),
-                header,
-            );
-            if let Some(image) = &app.cover_image {
-                draw_cover(frame, art, image, app.cover_truecolor);
-            } else {
-                let message = if app.cover_loading {
-                    "Loading cover…"
-                } else {
-                    "No cover is available for this track."
-                };
-                frame.render_widget(Line::from(message).centered().fg(palette.muted), art);
-            }
-            frame.render_widget(Line::from("Esc Close").centered().fg(palette.muted), footer);
-            return;
-        }
+        Modal::Cover => unreachable!("cover uses its own layout"),
         Modal::Actions(menu) => {
             let block = panel(palette, " TRACK ACTIONS ");
             let inner = block.inner(rect);
