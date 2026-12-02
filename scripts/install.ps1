@@ -73,6 +73,19 @@ function Invoke-Native([string]$FilePath, [string[]]$Arguments) {
     }
 }
 
+# Ejecuta un programa y devuelve su salida estándar, descartando stderr.
+# En Windows PowerShell 5.1, redirigir stderr con ErrorActionPreference = 'Stop'
+# convierte cualquier aviso (por ejemplo el "info:" de rustup) en un error fatal.
+function Get-NativeOutput([string]$FilePath, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @Arguments 2>$null
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 function Confirm-Step([string]$Question) {
     if ($Yes -or $DryRun) { return $true }
     $answer = Read-Host "$Question [y/N]"
@@ -124,7 +137,7 @@ function Add-CargoToPath {
 
 function Install-Rust([string]$TempDir) {
     if ((Test-Command 'rustup') -and (Test-Command 'cargo')) {
-        Write-Ok "Rust: $((& rustup --version 2>$null) | Select-Object -First 1)"
+        Write-Ok "Rust: $((Get-NativeOutput 'rustup' @('--version')) | Select-Object -First 1)"
         return
     }
     Write-Step 'Rust is not installed. It is needed to build Pulso.'
@@ -187,7 +200,7 @@ function Install-Pulso([string]$RepoRoot) {
 function Get-PulsoPath([string]$Key) {
     $pulso = Join-Path (Get-CargoBin) 'pulso.exe'
     if (-not (Test-Path $pulso)) { return $null }
-    foreach ($line in (& $pulso paths 2>$null)) {
+    foreach ($line in (Get-NativeOutput $pulso @('paths'))) {
         if ($line -like "$Key=*") { return $line.Substring($Key.Length + 1) }
     }
     return $null
@@ -234,7 +247,7 @@ function Install-Soloist([string]$TempDir) {
     if (-not $exe) { throw "The Soloist archive did not contain soloist.exe. See $SoloistPage" }
     Get-ChildItem -Path $extracted -Recurse -File | Unblock-File
     # Spotify no publica checksums: como mínimo se comprueba que el binario arranca.
-    & $exe.FullName --version *> $null
+    Get-NativeOutput $exe.FullName @('--version') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'The downloaded Soloist does not run on this system.' }
     # Se copia la carpeta completa para conservar los avisos de licencias que traiga.
     $staging = "$dir.new"
@@ -243,7 +256,7 @@ function Install-Soloist([string]$TempDir) {
     Copy-Item -Recurse -Path $exe.DirectoryName -Destination $staging
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
     Move-Item -Path $staging -Destination $dir
-    $version = (& (Join-Path $dir 'soloist.exe') --version 2>$null) | Select-Object -First 1
+    $version = (Get-NativeOutput (Join-Path $dir 'soloist.exe') @('--version')) | Select-Object -First 1
     Write-Ok "Soloist: $version"
 }
 
@@ -260,12 +273,12 @@ function Test-PathShadow {
 # Trae los cambios del repositorio. Devuelve $true si hay cambios nuevos.
 function Sync-Repository([string]$RepoRoot) {
     if (-not (Test-Command 'git')) { throw 'git is needed to update Pulso.' }
-    & git -C $RepoRoot rev-parse --git-dir *> $null
+    Get-NativeOutput 'git' @('-C', $RepoRoot, 'rev-parse', '--git-dir') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$RepoRoot is not a git clone. Clone Pulso again to update it." }
     if (& git -C $RepoRoot status --porcelain --untracked-files=no) {
         throw "You have local changes in $RepoRoot. Commit or stash them, then rerun -Update."
     }
-    $upstream = & git -C $RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
+    $upstream = Get-NativeOutput 'git' @('-C', $RepoRoot, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
     if ($LASTEXITCODE -ne 0) {
         throw 'This branch does not track a remote branch. Set one with: git branch --set-upstream-to=origin/main'
     }
