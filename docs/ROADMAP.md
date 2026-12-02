@@ -11,10 +11,11 @@ track implementation separately from real-account validation; they are not dates
    collection, add a song to the queue, then check that the collection resumes.
 3. Check retry and error messages with Spotify unreachable and with the default
    audio output unavailable.
-4. Measure CPU, memory, and cache growth while signed in and playing. The first
-   signed-out Linux baseline at 80×24 was a 6.1 ms median to the setup screen and
-   9.0 MiB median RSS across five starts. No CPU ticks were recorded during one
-   five-second idle sample.
+4. Measure CPU and cache growth during Spotify playback with the bars enabled
+   and disabled. On Linux x86_64 at 80×24, Pulso 0.4.2 reached the setup screen
+   in a median of 3.4 ms across five starts and used 9.6 MiB RSS without Soloist.
+   The signed-out stack with Soloist used 32.6 MiB PSS and 0.47% of one core
+   over 15 seconds at idle.
 
 ## M0 — Interactive player foundation
 
@@ -51,6 +52,9 @@ Spotify catalog and audio authorization.
 - [x] Use the engine's queue to insert tracks ahead of the remaining collection.
 - [x] Keep audio errors visible with retry or reauthorization instructions.
 - [x] Display recognized Soloist pairing failures and restart Soloist from Settings.
+- [x] Rework Now Playing with a full-width seek bar and optional playback bars.
+- [x] Keep search controls in Search and give collection views more room.
+- [x] Display measured audio levels for local FLAC.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
 - [ ] Keyboard rebinding and persistent preferences.
 - [ ] Better catalog artwork display when terminal capabilities permit it.

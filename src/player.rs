@@ -36,7 +36,13 @@ pub enum Request {
     Command(Value),
     Connect(String),
     StoreSoloistKey(String),
-    PlayLocal { id: u64, path: PathBuf, volume: u64 },
+    PlayLocal {
+        id: u64,
+        path: PathBuf,
+        volume: u64,
+        show_waveform: bool,
+    },
+    ShowLocalWaveform(bool),
     UseSpotify,
     Retry,
     RestartSoloist,
@@ -475,13 +481,18 @@ async fn worker(
         tokio::select! {
             request = requests.recv() => match request {
                 Some(Request::Shutdown) | None => break,
-                Some(Request::PlayLocal { id, path, volume }) => {
+                Some(Request::PlayLocal { id, path, volume, show_waveform }) => {
                     if let Some(old) = connecting.take() { old.abort(); }
                     if let Some(old) = native.take() { old.close().await; }
                     if let Some(old) = soloist.take() { old.stop().await; }
                     if let Some(old) = local_file.take() { old.stop().await; }
                     local_id = id;
-                    local_file = Some(local::Handle::start(path, volume));
+                    local_file = Some(local::Handle::start(path, volume, show_waveform));
+                }
+                Some(Request::ShowLocalWaveform(show)) => {
+                    if let Some(file) = &local_file {
+                        file.send(local::Control::ShowWaveform(show));
+                    }
                 }
                 Some(Request::UseSpotify) => {
                     if let Some(old) = local_file.take() { old.stop().await; }

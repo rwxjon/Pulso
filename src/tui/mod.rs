@@ -357,6 +357,9 @@ struct App {
     local_id: u64,
     local_volume: u64,
     local_format: String,
+    show_waveform: bool,
+    waveform_drawn: bool,
+    waveform: local::Waveform,
     loading: bool,
     request_id: u64,
     message: String,
@@ -407,6 +410,9 @@ impl App {
             local_id: 0,
             local_volume: 100,
             local_format: String::new(),
+            show_waveform: true,
+            waveform_drawn: false,
+            waveform: [0; local::WAVEFORM_BARS],
             loading: false,
             request_id: 0,
             message: String::new(),
@@ -524,6 +530,7 @@ impl App {
         self.local_active = true;
         self.local_id += 1;
         self.local_format.clear();
+        self.waveform = [0; local::WAVEFORM_BARS];
         self.clear_audio_problem();
         self.pairing_error = None;
         self.pending_play = None;
@@ -537,6 +544,7 @@ impl App {
             id: self.local_id,
             path,
             volume: self.local_volume,
+            show_waveform: self.show_waveform,
         });
     }
 
@@ -937,6 +945,24 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('v') if !ctrl => {
+                self.show_waveform = !self.show_waveform;
+                self.waveform = [0; local::WAVEFORM_BARS];
+                if self.local_active {
+                    let _ = self
+                        .player
+                        .tx
+                        .send(player::Request::ShowLocalWaveform(self.show_waveform));
+                }
+                self.notice(
+                    if self.show_waveform {
+                        "Playback bars on."
+                    } else {
+                        "Playback bars off."
+                    },
+                    false,
+                );
+            }
             KeyCode::Tab | KeyCode::BackTab => self.sidebar_focus = !self.sidebar_focus,
             KeyCode::Char(c @ '1'..='7') => self.navigate((c as u8 - b'1') as usize),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
@@ -1168,6 +1194,8 @@ impl App {
                         self.playback.received = Instant::now();
                         self.playback.volume = volume;
                     }
+                    local::Update::Waveform(bars) if self.show_waveform => self.waveform = bars,
+                    local::Update::Waveform(_) => {}
                     local::Update::Error(message) => {
                         self.playback.playing = false;
                         self.playback.buffering = false;
@@ -1330,7 +1358,12 @@ pub fn run(
             app.catalog_event(event);
             dirty = true;
         }
-        if dirty || (app.playback.playing && last_draw.elapsed() >= Duration::from_millis(500)) {
+        let refresh = if app.waveform_drawn && !app.local_active && app.modal.is_none() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(500)
+        };
+        if dirty || (app.playback.playing && last_draw.elapsed() >= refresh) {
             terminal.draw(|frame| draw(frame, &mut app))?;
             dirty = false;
             last_draw = Instant::now();
@@ -1379,8 +1412,8 @@ pub fn run(
                                     app.navigate(view);
                                 }
                             } else if app.list_rect.contains(point) {
-                                let row = mouse.row.saturating_sub(app.list_rect.y + 3) as usize
-                                    + app.table.offset();
+                                let row =
+                                    usize::from(mouse.row - app.list_rect.y) + app.table.offset();
                                 if row < app.content.items.len() {
                                     app.content.selected = row;
                                     app.sidebar_focus = false;
@@ -1730,6 +1763,40 @@ mod tests {
     }
 
     #[test]
+    fn playback_bars_move_stop_and_can_be_hidden_in_the_compact_player() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.playback.logged_in = true;
+        app.playback.playing = true;
+        app.playback.item = MediaItem {
+            uri: "spotify:track:example".into(),
+            title: "Test track".into(),
+            duration_ms: 60_000,
+            ..MediaItem::default()
+        };
+        let first = screen_text(&mut app, 72, 22);
+        assert!(first.contains("PLAYBACK MOTION"));
+        assert!(app.waveform_drawn);
+        assert!(app.seek_bar.width >= 48);
+        let meter = |text: &str| {
+            text.lines()
+                .filter(|line| line.contains(['▁', '▃', '▅', '▇', '█']))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let first_meter = meter(&first);
+        assert!(!first_meter.is_empty());
+        app.playback.position_ms = 830;
+        assert_ne!(meter(&screen_text(&mut app, 72, 22)), first_meter);
+        app.playback.playing = false;
+        let paused = screen_text(&mut app, 72, 22);
+        assert!(paused.contains("PAUSED") && paused.contains("········"));
+        app.key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert!(!screen_text(&mut app, 72, 22).contains("PLAYBACK MOTION"));
+        assert!(!app.waveform_drawn);
+    }
+
+    #[test]
     fn playback_progress_is_bounded_by_track_duration() {
         let mut playback = Playback::default();
         playback.item.duration_ms = 1000;
@@ -1742,6 +1809,7 @@ mod tests {
         use ratatui::backend::TestBackend;
         let mut app = test_app();
         app.signed_in = true;
+        app.spotify_engine = SpotifyEngine::Soloist;
         app.nav = 1;
         app.nav_cursor = 1;
         app.content.title = "Liked songs".into();
@@ -1783,6 +1851,7 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("Night Signals"));
         assert!(text.contains("NOW PLAYING"));
+        assert!(!text.contains("DISCOVER"));
         if let Some(path) = std::env::var_os("PULSO_SNAPSHOT_PATH") {
             let color = |color| match color {
                 Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
