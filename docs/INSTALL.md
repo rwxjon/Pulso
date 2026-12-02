@@ -48,6 +48,7 @@ It is safe to run again: steps that are already done are skipped.
 | `--yes` / `-Yes` | Answer yes to every prompt |
 | `--dry-run` / `-DryRun` | Show what would be done without changing anything |
 | `--no-soloist` / `-NoSoloist` | Do not download Soloist |
+| `--update` / `-Update` | Pull the latest Pulso, rebuild it, and refresh Soloist if it expires soon |
 | `--update-soloist` / `-UpdateSoloist` | Only download the current Soloist build |
 | `--uninstall` / `-Uninstall` | Remove Pulso and its Soloist copy |
 
@@ -60,14 +61,34 @@ These steps need your Spotify account, so no script can do them:
 2. Create a Spotify app at <https://developer.spotify.com/dashboard> and add the
    redirect URI `http://127.0.0.1:8898/callback`.
 3. Open a new terminal and run `pulso`. Pulso asks for the app's Client ID; save
-   the Soloist key in Settings (**6**) with **Shift+K**.
+   the Soloist key in Services with **Shift+K**.
 
 See the [Spotify guide](SPOTIFY.md) for pairing and troubleshooting.
 
-## Keep Soloist up to date
+## Updates
 
-Each Soloist build expires 90 days after it was built, and Pulso then reports
-that the build expired. Download the current one with:
+```sh
+./scripts/install.sh --update
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Update
+```
+
+The update stops if you have uncommitted changes in the clone, shows the new
+commits, and asks before applying them with `git merge --ff-only` (it never
+merges or overwrites local work). It then rebuilds Pulso and downloads Soloist
+only if it is missing or expires within 14 days.
+
+### Notices inside Pulso
+
+- **New version.** Once a day, in the background, Pulso reads the release tags
+  of its GitHub repository. When a newer version exists, Services shows it with
+  the update command. Pulso never downloads or installs anything by itself.
+  Set `PULSO_NO_UPDATE_CHECK=1` to turn this check off.
+- **Soloist expiry.** Each Soloist build expires 90 days after it was built.
+  Services shows the installed build and the days it has left, and warns from
+  14 days before. Download only the current Soloist with:
 
 ```sh
 ./scripts/install.sh --update-soloist
@@ -75,13 +96,6 @@ that the build expired. Download the current one with:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UpdateSoloist
-```
-
-## Update Pulso
-
-```sh
-git pull
-./scripts/install.sh
 ```
 
 ## Manual installation

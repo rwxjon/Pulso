@@ -31,3 +31,14 @@ service keys, sessions, caches, downloaded playback engines, or personal logs.
 For a playback change, describe how it was tested and clearly distinguish mocked
 integration checks from actual audible playback. Include reproducible steps for
 account-dependent failures without sharing credentials or personal library data.
+
+## Releasing a version
+
+Pulso's update notice compares the running version with the repository's
+release tags, so every release needs a tag:
+
+1. Bump `version` in `Cargo.toml` and run `cargo build` to refresh `Cargo.lock`.
+2. Commit the change on `main`.
+3. Tag it with the same version and push the tag: `git tag v0.8.0 && git push origin v0.8.0`.
+
+Only `vMAJOR.MINOR.PATCH` tags count; other tags are ignored.
