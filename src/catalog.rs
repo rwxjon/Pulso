@@ -276,6 +276,7 @@ impl BrowserSignIn {
         Self::from_flow(AuthFlow::new(client_id)?)
     }
 
+    #[cfg(target_os = "linux")]
     pub fn start_audio() -> Result<Self> {
         let client_id = librespot_core::SessionConfig::default().client_id;
         Self::from_flow(AuthFlow::with_redirect(
@@ -283,6 +284,11 @@ impl BrowserSignIn {
             AUDIO_REDIRECT_URI,
             "streaming",
         )?)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn start_audio() -> Result<Self> {
+        anyhow::bail!("This build uses Soloist for Spotify audio. Open Settings (6) to connect.")
     }
 
     fn from_flow(flow: AuthFlow) -> Result<Self> {
@@ -799,6 +805,7 @@ mod tests {
         assert_eq!(token.refresh_token, "refresh-only-test");
     }
 
+    #[cfg(unix)]
     #[test]
     fn credentials_are_saved_with_private_permissions() {
         use std::os::unix::fs::PermissionsExt;

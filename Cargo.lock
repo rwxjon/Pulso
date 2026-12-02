@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "pulso"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2313,6 +2313,7 @@ dependencies = [
  "librespot-playback",
  "log",
  "mpris-server",
+ "open",
  "rand 0.8.8",
  "ratatui",
  "ratatui-image",
@@ -2326,6 +2327,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -122,7 +122,9 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                     .bold(),
             ),
             Span::raw(" set up Spotify   "),
+            #[cfg(target_os = "linux")]
             Span::styled("7", Style::default().fg(palette.accent)),
+            #[cfg(target_os = "linux")]
             Span::raw(" local files   "),
             Span::styled("?", Style::default().fg(palette.accent)),
             Span::raw(" help   "),
@@ -1028,7 +1030,11 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
             " KEYBOARD ",
             vec![
                 "NAVIGATION",
-                "  /  Search      1–7  Views      Tab  Sidebar / results",
+                if cfg!(target_os = "linux") {
+                    "  /  Search      1–7  Views      Tab  Sidebar / results"
+                } else {
+                    "  /  Search      1–6  Views      Tab  Sidebar / results"
+                },
                 "  ↑↓ or j/k  Select      Enter  Open / play",
                 "  Backspace  Back      PageDown  More results",
                 "  [ / ]  Search category      a  Add track to queue",

@@ -23,9 +23,9 @@ flowchart LR
     Player -->|Loopback WebSocket| Soloist[Managed Soloist process]
     Player --> Engine[Optional librespot]
     Player --> Local[Symphonia local decoder]
-    Engine --> Audio[PulseAudio / PipeWire-Pulse]
-    Soloist --> Audio
-    Local --> Audio
+    Engine --> LinuxAudio[PulseAudio / PipeWire-Pulse]
+    Soloist --> SystemAudio[Native audio output]
+    Local --> LinuxAudio
 ```
 
 One Cargo package contains the UI, data models, workers, and provider code.
@@ -48,11 +48,12 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/cover.rs` | Bounded Spotify cover downloads, terminal graphics, and text rendering. |
 | `tui/media.rs` | Linux MPRIS metadata and desktop commands over the session bus. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
-| `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
+| `player.rs` | Platform audio routing, playback events, and cleanup. |
+| `player/librespot.rs` | Optional Linux librespot session, transport, and playback state. |
 | `player/soloist.rs` | Soloist child lifecycle, loopback WebSocket, device activation, and playback commands. |
 | `local.rs` | Folder browsing, FLAC/MP3/Vorbis metadata and decoding, and PulseAudio output. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
-| `config.rs` | Explicit options, environment, and XDG paths. |
+| `config.rs` | Explicit options, native state and cache paths, and private writes. |
 | `provider.rs`, `providers/spotify.rs` | Existing provider-neutral shell actions and Spotify command translation. |
 | `doctor.rs` | Read-only prerequisite and audio-session checks. |
 
@@ -70,7 +71,10 @@ exits or switches to local audio. Player events drive the now-playing display
 and progress. Commands are handled asynchronously.
 Settings can restart the managed child. Pulso reads its console output through a
 local socket and converts recognized pairing failures into fixed messages.
-Raw output is discarded.
+An anonymous pipe carries console output to the classifier, which discards the raw
+text and retains only a recognized pairing failure. On Windows the worker gives
+the managed child its own console process group for shutdown. The worker always
+waits for its child and can terminate it if graceful shutdown fails.
 
 Soloist accepts a single URI for each play request. Pressing Enter plays the
 selected track. Ctrl+Enter sends the collection URI and starts at the beginning.
@@ -96,8 +100,9 @@ Pulso validates the callback origin, port, path, state, and authorization code
 and exchanges the code over HTTPS. The listener closes once it receives the
 matching callback, when the user cancels or exits, or after five minutes.
 
-The Client ID is persisted separately from tokens. Token files use mode 0600 and
-atomic replacement. Refresh tokens are retained when Spotify does not rotate
+The Client ID is persisted separately from tokens. Token files use atomic
+replacement and mode 0600 on Unix. On Windows, the default directory is the
+user's Local AppData and files inherit its access rules. Refresh tokens are retained when Spotify does not rotate
 them. Tokens are never put in process arguments or printed. API requests and
 pagination URLs must remain on the official HTTPS API origin; redirects are not
 followed. Rate-limit responses prevent immediate retries until Retry-After passes.

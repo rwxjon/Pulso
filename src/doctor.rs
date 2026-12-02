@@ -35,8 +35,13 @@ pub fn run(provider: &SpotifyProvider) -> Result<()> {
         }
         pipewire || pulse
     } else {
-        println!("[check] Automatic audio diagnostics currently support Linux only.");
-        false
+        let output = if cfg!(target_os = "macos") {
+            "Core Audio"
+        } else {
+            "WASAPI"
+        };
+        println!("[check] Soloist uses {output}. Verify the output by playing a track.");
+        true
     };
 
     if engine_ready {

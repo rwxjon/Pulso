@@ -1,6 +1,5 @@
 use std::{
     fs, io,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::config::{private_dir, private_json};
+use crate::config::{private_dir, private_file_options, private_json};
 
 use super::theme::Theme;
 
@@ -125,11 +124,9 @@ impl Drop for Writer {
 fn update(dir: &Path, changes: impl Iterator<Item = Change>) -> Result<()> {
     private_dir(dir)?;
     // Keep the lock separate so that replacing the JSON keeps concurrent writers serialized.
-    let lock = fs::OpenOptions::new()
-        .write(true)
+    let lock = private_file_options()
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(dir.join(".preferences.lock"))?;
     lock.lock()?;
     let mut prefs = Preferences::load(dir)?;
@@ -142,6 +139,7 @@ fn update(dir: &Path, changes: impl Iterator<Item = Change>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::{
         ffi::OsStr,
         os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -150,7 +148,10 @@ mod tests {
     #[test]
     fn queued_changes_survive_shutdown_and_merge_across_instances() {
         let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let folder = root.path().join(OsStr::from_bytes(b"Music \xff"));
+        #[cfg(not(unix))]
+        let folder = root.path().join("Music 日本語");
         let dir = root.path().join("state");
         assert!(Preferences::load(&dir).unwrap().show_waveform);
         private_json(
@@ -174,6 +175,7 @@ mod tests {
         assert_eq!(loaded.local_volume, 75);
         assert_eq!(loaded.local_folder(), Some(folder));
         assert_eq!(loaded.extra["future_setting"], "keep");
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777,
             0o600

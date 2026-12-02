@@ -18,7 +18,7 @@ pub struct Cli {
         long,
         global = true,
         env = "PULSO_SOLOIST_BIN",
-        default_value = "soloist"
+        default_value = if cfg!(windows) { "soloist.exe" } else { "soloist" }
     )]
     pub soloist_bin: PathBuf,
 
@@ -32,11 +32,11 @@ pub struct Cli {
     )]
     pub spotify_engine: SpotifyEngine,
 
-    /// Spotify state directory, including credentials (default: XDG data/pulso/spotify).
+    /// Spotify state directory, including credentials (defaults to your platform's user data folder).
     #[arg(long, global = true, env = "PULSO_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 
-    /// Spotify audio cache directory (default: XDG cache/pulso/spotify).
+    /// Spotify audio cache directory (defaults to your platform's user cache folder).
     #[arg(long, global = true, env = "PULSO_CACHE_DIR")]
     pub cache_dir: Option<PathBuf>,
 
@@ -44,7 +44,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "PULSO_SPOTIFY_CLIENT_ID")]
     pub client_id: Option<String>,
 
-    /// Open the local-file browser at a directory.
+    /// Open the local-file browser at a directory (Linux).
     #[arg(long, global = true, env = "PULSO_MUSIC_DIR")]
     pub music_dir: Option<PathBuf>,
 
@@ -61,6 +61,7 @@ pub enum ProviderId {
 pub enum SpotifyEngine {
     #[default]
     Soloist,
+    #[cfg_attr(not(target_os = "linux"), value(skip))]
     Librespot,
 }
 

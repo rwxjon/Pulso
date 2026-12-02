@@ -95,6 +95,10 @@ impl SpotifyProvider {
         pair_only: bool,
     ) -> Result<Command> {
         ensure!(!name.trim().is_empty(), "Device name must not be empty");
+        ensure!(
+            cfg!(target_os = "linux") || audio_device.is_none(),
+            "The PipeWire audio device option is available on Linux"
+        );
         private_dir(&self.config.data_dir)?;
         private_dir(&self.config.cache_dir)?;
         let mut command = Command::new(&self.config.soloist_bin);
@@ -239,6 +243,10 @@ fn run_inherited(command: &mut Command) -> Result<()> {
         if status.signal() == Some(2) {
             return Ok(());
         }
+    }
+    #[cfg(windows)]
+    if status.code() == Some(0xc000013a_u32 as i32) {
+        return Ok(());
     }
     check_status(status)
 }

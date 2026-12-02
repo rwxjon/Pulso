@@ -344,6 +344,7 @@ fn spotify_art_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn trusted_url(value: &str) -> Option<Url> {
     spotify_art_url(value).ok()
 }

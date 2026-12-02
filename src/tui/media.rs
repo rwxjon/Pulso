@@ -98,9 +98,7 @@ pub(super) struct Controller {
 
 impl Controller {
     pub fn spawn() -> Option<Self> {
-        if !cfg!(target_os = "linux") || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return None;
-        }
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
         let (actions, rx) = mpsc::channel();
         let (snapshots, updates) = watch::channel(None);
         thread::Builder::new()

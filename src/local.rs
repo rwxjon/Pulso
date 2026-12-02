@@ -1,33 +1,41 @@
 use std::{
-    fs::{self, File},
-    io,
+    fs,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Sender},
-    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
-use libpulse_binding::{
-    def::BufferAttr,
-    sample::{Format, Spec},
-    stream::Direction,
-};
-use libpulse_simple_binding::Simple;
-use symphonia::{
-    core::{
-        audio::SampleBuffer,
-        codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_VORBIS, Decoder, DecoderOptions},
-        errors::Error,
-        formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
-        io::{MediaSourceStream, MediaSourceStreamOptions},
-        meta::{MetadataOptions, MetadataRevision, StandardTagKey},
-        probe::Hint,
+use crate::catalog::clean;
+use anyhow::{Context, Result};
+
+#[cfg(target_os = "linux")]
+use {
+    crate::catalog::MediaItem,
+    anyhow::ensure,
+    libpulse_binding::{
+        def::BufferAttr,
+        sample::{Format, Spec},
+        stream::Direction,
     },
-    default::{get_codecs, get_probe},
+    libpulse_simple_binding::Simple,
+    std::{
+        fs::File,
+        io,
+        sync::mpsc::{self, Sender},
+        time::{Duration, Instant},
+    },
+    symphonia::{
+        core::{
+            audio::SampleBuffer,
+            codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_VORBIS, Decoder, DecoderOptions},
+            errors::Error,
+            formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
+            io::{MediaSourceStream, MediaSourceStreamOptions},
+            meta::{MetadataOptions, MetadataRevision, StandardTagKey},
+            probe::Hint,
+        },
+        default::{get_codecs, get_probe},
+    },
+    tokio::{sync::mpsc as async_mpsc, task::JoinHandle},
 };
-use tokio::{sync::mpsc as async_mpsc, task::JoinHandle};
-
-use crate::catalog::{MediaItem, clean};
 
 pub const WAVEFORM_BARS: usize = 16;
 pub const WAVEFORM_MAX: u8 = 24;
@@ -86,6 +94,7 @@ pub fn read_folder(path: &Path) -> Result<(PathBuf, Vec<Entry>)> {
     Ok((path, entries))
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub struct Track {
     pub item: MediaItem,
@@ -95,6 +104,7 @@ pub struct Track {
 }
 
 pub enum Update {
+    #[cfg(target_os = "linux")]
     State {
         track: Box<Track>,
         playing: bool,
@@ -102,10 +112,12 @@ pub enum Update {
         position_ms: u64,
         volume: u64,
     },
+    #[cfg(target_os = "linux")]
     Waveform(Waveform),
     Error(String),
 }
 
+#[cfg(target_os = "linux")]
 pub enum Control {
     Play,
     Pause,
@@ -115,12 +127,14 @@ pub enum Control {
     Stop,
 }
 
+#[cfg(target_os = "linux")]
 pub struct Handle {
     tx: Sender<Control>,
     pub rx: async_mpsc::UnboundedReceiver<Update>,
     task: JoinHandle<()>,
 }
 
+#[cfg(target_os = "linux")]
 impl Handle {
     pub fn start(path: PathBuf, volume: u64, show_waveform: bool) -> Self {
         let (tx, requests) = mpsc::channel();
@@ -147,6 +161,7 @@ impl Handle {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct AudioFile {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -161,6 +176,7 @@ struct AudioFile {
     seek_target: Option<u64>,
 }
 
+#[cfg(target_os = "linux")]
 impl AudioFile {
     fn open(path: &Path) -> Result<Self> {
         ensure!(path.metadata()?.is_file(), "Choose a regular audio file");
@@ -346,6 +362,7 @@ impl AudioFile {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn apply_metadata(item: &mut MediaItem, revision: &MetadataRevision) {
     for tag in revision.tags() {
         let value = clean(&tag.value.to_string());
@@ -360,6 +377,7 @@ fn apply_metadata(item: &mut MediaItem, revision: &MetadataRevision) {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Playback {
     file: AudioFile,
     output: Simple,
@@ -369,6 +387,7 @@ struct Playback {
     pcm: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
 impl Playback {
     fn open(path: &Path, volume: u64) -> Result<Self> {
         let file = AudioFile::open(path)?;
@@ -512,6 +531,7 @@ impl Playback {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn waveform(pcm: &[u8]) -> Waveform {
     let sample_count = pcm.len() / 4;
     std::array::from_fn(|bar| {
@@ -528,11 +548,12 @@ fn waveform(pcm: &[u8]) -> Waveform {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn millis(frames: u64, rate: u32) -> u64 {
     frames.saturating_mul(1000) / u64::from(rate)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
