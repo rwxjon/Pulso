@@ -57,7 +57,8 @@ pub enum ProviderId {
 pub enum SpotifyEngine {
     #[default]
     Soloist,
-    #[cfg_attr(not(target_os = "linux"), value(skip))]
+    // Built in only with `--features librespot` (Linux).
+    #[cfg_attr(not(librespot_engine), value(skip))]
     Librespot,
 }
 

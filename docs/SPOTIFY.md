@@ -74,7 +74,9 @@ display the delivered stream format.
 
 ## Optional librespot engine on Linux
 
-Launch with `pulso --spotify-engine librespot` to use the embedded engine.
+librespot is only in builds made with `--features librespot`; see
+[Building with librespot](CONFIGURATION.md#building-with-librespot) for the
+security trade-off. Launch with `pulso --spotify-engine librespot` to use it.
 Select a track and approve playback in the browser. The playback callback
 uses `http://127.0.0.1:5588/login`. This engine requests the 320 kbps lossy
 Spotify format. Selecting a track inside an album or playlist plays the

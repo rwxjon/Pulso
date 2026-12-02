@@ -1,7 +1,11 @@
-#[cfg(target_os = "linux")]
+#[cfg(librespot_engine)]
 mod diagnostics;
-#[cfg(target_os = "linux")]
+#[cfg(librespot_engine)]
 mod librespot;
+#[cfg(all(target_os = "linux", not(librespot_engine)))]
+mod librespot_stub;
+#[cfg(all(target_os = "linux", not(librespot_engine)))]
+use librespot_stub as librespot;
 mod soloist;
 
 use std::{
@@ -46,7 +50,7 @@ pub enum Event {
     Notice(String),
     Error(String),
     PairingFailure(&'static str),
-    #[cfg(target_os = "linux")]
+    #[cfg(librespot_engine)]
     TrackFailure(&'static str),
     Disconnected,
     Local {
@@ -74,11 +78,11 @@ impl Player {
     }
 
     pub fn has_credentials(config: &Config) -> bool {
-        cfg!(target_os = "linux") && config.data_dir.join("native/credentials.json").is_file()
+        cfg!(librespot_engine) && config.data_dir.join("native/credentials.json").is_file()
     }
 
     pub fn spawn(config: Config, engine: SpotifyEngine, start_spotify: bool) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(librespot_engine)]
         diagnostics::install();
         let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();

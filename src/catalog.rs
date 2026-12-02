@@ -276,7 +276,7 @@ impl BrowserSignIn {
         Self::from_flow(AuthFlow::new(client_id)?)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(librespot_engine)]
     pub fn start_audio() -> Result<Self> {
         let client_id = librespot_core::SessionConfig::default().client_id;
         Self::from_flow(AuthFlow::with_redirect(
@@ -286,7 +286,7 @@ impl BrowserSignIn {
         )?)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(librespot_engine))]
     pub fn start_audio() -> Result<Self> {
         anyhow::bail!("This build uses Soloist for Spotify audio. Open Services to connect.")
     }

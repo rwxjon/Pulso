@@ -80,7 +80,10 @@ Soloist accepts a single URI for each play request. Pressing Enter plays the
 selected track. Ctrl+Enter sends the collection URI and starts at the beginning.
 Both Spotify engines use their own queue commands and events.
 
-The optional embedded librespot engine owns its Spotify session, player, mixer,
+The optional embedded librespot engine is compiled only on Linux with the
+`librespot` Cargo feature; `build.rs` sets `cfg(librespot_engine)` for that case,
+and other Linux builds use an uninhabited stand-in (`player/librespot_stub.rs`).
+It owns its Spotify session, player, mixer,
 and playback task. It receives the browsed album or playlist URI together with
 the selected track and starts the collection at that track. Cargo pins the
 librespot revision exposing these APIs. Its session files are separate from

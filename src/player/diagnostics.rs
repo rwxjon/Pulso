@@ -64,7 +64,7 @@ impl Issue {
     fn message(self) -> &'static str {
         match self {
             Self::RestrictedKey => {
-                "Spotify refused the audio key (0 1). This can be an account restriction in librespot. Local FLAC is available under 7."
+                "Spotify refused the audio key (0 1). This can be an account restriction in librespot. Local files still play in Local files."
             }
             Self::KeyRefused => {
                 "Spotify refused the audio key. Try a different Spotify track to check whether the problem affects the whole account."

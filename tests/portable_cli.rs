@@ -12,10 +12,7 @@ fn cli_documents_the_platforms_soloist_executable() {
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("scripts/install"));
     assert!(help.contains("pulso paths"));
-    assert_eq!(
-        help.contains("soloist, librespot"),
-        cfg!(target_os = "linux")
-    );
+    assert_eq!(help.contains("soloist, librespot"), cfg!(librespot_engine));
 }
 
 #[cfg(not(target_os = "linux"))]
