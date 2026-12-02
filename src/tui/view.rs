@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Flex, Layout},
-    style::{Modifier, Style, Stylize},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{
         Block, BorderType, Borders, Cell, Clear, LineGauge, List, ListItem, ListState, Paragraph,
@@ -71,7 +71,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let local = app.local_active || (app.nav == LOCAL_NAV && app.playback.item.uri.is_empty());
     let source = if local {
         if app.local_format.is_empty() {
-            "LOCAL · FLAC"
+            "LOCAL AUDIO"
         } else {
             app.local_format.as_str()
         }
@@ -150,8 +150,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             Span::raw(" play/pause  "),
             Span::styled("Enter", Style::default().fg(palette.accent)),
             Span::raw(" open/play  "),
-            Span::styled("Tab", Style::default().fg(palette.accent)),
-            Span::raw(" navigate  "),
+            Span::styled("f/m", Style::default().fg(palette.accent)),
+            Span::raw(" filter/actions  "),
             Span::styled("v", Style::default().fg(palette.accent)),
             Span::raw(" bars  "),
             Span::styled("?", Style::default().fg(palette.accent)),
@@ -172,12 +172,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         rows[3],
     );
     if let Some(modal) = &app.modal {
-        draw_modal(
-            frame,
-            palette,
-            modal,
-            app.error.then_some(app.message.as_str()),
-        );
+        draw_modal(frame, app, modal);
     }
 }
 
@@ -261,7 +256,30 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_settings(frame, app, area);
         return;
     }
-    let list = if matches!(app.nav, 0 | LOCAL_NAV) {
+    let list = if let Some(filter) = &app.content.filter {
+        let [prompt, list] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        let [query, count] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(15)]).areas(prompt);
+        let caret = if app.filter_edit { "▏" } else { "" };
+        let palette = app.theme.palette();
+        frame.render_widget(
+            Line::from(format!(" f  Filter: {}{caret}", filter.input.text)).fg(palette.accent),
+            query,
+        );
+        let more = if app.content.next.is_some() { "+" } else { "" };
+        frame.render_widget(
+            Line::from(format!(
+                "{}/{}{more} ",
+                app.content.visible_len(),
+                app.content.items.len()
+            ))
+            .right_aligned()
+            .fg(palette.muted),
+            count,
+        );
+        list
+    } else if matches!(app.nav, 0 | LOCAL_NAV) {
         draw_browse_header(frame, app, area)
     } else {
         area
@@ -348,7 +366,7 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
     } else {
         format!(" {} ", app.content.title)
     };
-    if app.content.items.is_empty() {
+    if app.content.visible_len() == 0 {
         let load_error = app.content.load_error.as_deref();
         let (title, lines) = if app.loading {
             (
@@ -364,8 +382,20 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
                 "Could not load this view",
                 vec![message, "Press Ctrl+R to retry."],
             )
+        } else if app
+            .content
+            .filter
+            .as_ref()
+            .is_some_and(|filter| !filter.input.text.trim().is_empty())
+        {
+            let hint = if app.content.next.is_some() {
+                "PageDown loads more · Esc clears the filter."
+            } else {
+                "Esc clears the filter."
+            };
+            ("No matches", vec![hint])
         } else if app.nav == LOCAL_NAV {
-            ("No FLAC files here", vec!["Ctrl+O opens another folder."])
+            ("No audio files here", vec!["Ctrl+O opens another folder."])
         } else if app.nav == 0 && app.search.text.is_empty() {
             (
                 "Search Spotify",
@@ -435,47 +465,52 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
         return;
     }
     let show_album = list.width >= 90;
-    let rows = app.content.items.iter().enumerate().map(|(i, item)| {
-        let current = !item.uri.is_empty() && item.uri == app.playback.item.uri;
-        let kind = match item.kind.as_str() {
-            "album" => "ALB",
-            "artist" => "ART",
-            "playlist" => "LIST",
-            "directory" => "DIR",
-            "local" => "FLAC",
-            _ => "",
-        };
-        let mut cells = vec![
-            Cell::from(if current {
-                "▶".into()
-            } else {
-                format!("{}", i + 1)
-            })
-            .fg(if current {
-                palette.accent
-            } else {
-                palette.muted
-            }),
-            Cell::from(item.title.clone()).style(if current {
-                Style::default().fg(palette.accent).bold()
-            } else {
-                Style::default().fg(palette.foreground)
-            }),
-            Cell::from(item.artist.clone()).fg(palette.muted),
-        ];
-        if show_album {
-            cells.push(Cell::from(item.album.clone()).fg(palette.muted));
-        }
-        cells.push(
-            Cell::from(if item.duration_ms > 0 {
-                time(item.duration_ms)
-            } else {
-                kind.into()
-            })
-            .fg(palette.muted),
-        );
-        Row::new(cells)
-    });
+    app.content.selected = app.content.selected.min(app.content.visible_len() - 1);
+    app.table.select(Some(app.content.selected));
+    let rows = (0..app.content.visible_len())
+        .filter_map(|row| app.content.source_index(row))
+        .map(|i| {
+            let item = &app.content.items[i];
+            let current = !item.uri.is_empty() && item.uri == app.playback.item.uri;
+            let kind = match item.kind.as_str() {
+                "album" => "ALB",
+                "artist" => "ART",
+                "playlist" => "LIST",
+                "directory" => "DIR",
+                "local" => "FILE",
+                _ => "",
+            };
+            let mut cells = vec![
+                Cell::from(if current {
+                    "▶".into()
+                } else {
+                    format!("{}", i + 1)
+                })
+                .fg(if current {
+                    palette.accent
+                } else {
+                    palette.muted
+                }),
+                Cell::from(item.title.clone()).style(if current {
+                    Style::default().fg(palette.accent).bold()
+                } else {
+                    Style::default().fg(palette.foreground)
+                }),
+                Cell::from(item.artist.clone()).fg(palette.muted),
+            ];
+            if show_album {
+                cells.push(Cell::from(item.album.clone()).fg(palette.muted));
+            }
+            cells.push(
+                Cell::from(if item.duration_ms > 0 {
+                    time(item.duration_ms)
+                } else {
+                    kind.into()
+                })
+                .fg(palette.muted),
+            );
+            Row::new(cells)
+        });
     let mut widths = vec![
         Constraint::Length(4),
         Constraint::Fill(4),
@@ -488,8 +523,6 @@ fn draw_media_list(frame: &mut Frame, app: &mut App, list: Rect) {
     }
     widths.push(Constraint::Length(6));
     header.push("TIME");
-    app.content.selected = app.content.selected.min(app.content.items.len() - 1);
-    app.table.select(Some(app.content.selected));
     let block = panel(palette, &panel_title);
     let inner = block.inner(list);
     app.list_rect = Rect::new(
@@ -619,7 +652,7 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
     if app.local_active || app.playback.logged_in {
         None
     } else if app.nav == LOCAL_NAV {
-        Some(("Local playback", "Choose a FLAC file and press Enter."))
+        Some(("Local playback", "Choose an audio file and press Enter."))
     } else if !app.signed_in {
         Some((
             "Sign in to play",
@@ -673,7 +706,7 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
         .or_else(|| {
             app.playback.item.uri.is_empty().then_some(
                 if app.local_active && app.playback.buffering {
-                    ("Opening FLAC", "Starting the local audio output.")
+                    ("Opening file", "Starting the local audio output.")
                 } else {
                     (
                         "Ready to play",
@@ -711,6 +744,19 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
     } else {
         details
     };
+    let metadata = if let Some(image) = &app.cover_image
+        && metadata.width >= 58
+        && metadata.height >= 3
+    {
+        let [cover, text] =
+            Layout::horizontal([Constraint::Length(metadata.height * 2), Constraint::Fill(1)])
+                .spacing(2)
+                .areas(metadata);
+        draw_cover(frame, cover, image, app.cover_truecolor);
+        text
+    } else {
+        metadata
+    };
     let item = &app.playback.item;
     let subtitle = [&item.artist, &item.album]
         .into_iter()
@@ -727,17 +773,21 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
     } else {
         ("Ⅱ PAUSED", palette.muted)
     };
+    let mut playing_status = vec![
+        Span::raw(state).fg(state_color).bold(),
+        Span::raw("   "),
+        Span::raw(format!("Volume {}%", app.playback.volume)).fg(palette.muted),
+    ];
+    if item.cover_url.is_some() && (app.cover_image.is_some() || app.cover_loading) {
+        playing_status.push(Span::raw("   c Cover").fg(palette.muted));
+    }
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(item.title.as_str())
                 .fg(palette.foreground)
                 .bold(),
             Line::from(subtitle).fg(palette.muted),
-            Line::from(vec![
-                Span::raw(state).fg(state_color).bold(),
-                Span::raw("   "),
-                Span::raw(format!("Volume {}%", app.playback.volume)).fg(palette.muted),
-            ]),
+            Line::from(playing_status),
         ]),
         metadata,
     );
@@ -772,6 +822,43 @@ fn draw_player(frame: &mut Frame, app: &mut App, area: Rect, audio_hint: Option<
     );
 }
 
+fn draw_cover(frame: &mut Frame, area: Rect, image: &image::RgbImage, truecolor: bool) {
+    if area.is_empty() || image.width() == 0 || image.height() == 0 {
+        return;
+    }
+    let source_width = image.width();
+    let source_height = image.height();
+    let max_width = u32::from(area.width).min(source_width);
+    let max_height = (u32::from(area.height) * 2).min(source_height);
+    let width = max_width
+        .min(max_height * source_width / source_height)
+        .max(1);
+    let height = max_height.min(width * source_height / source_width).max(1);
+    let rows = height.div_ceil(2);
+    let x = area.x + (area.width - width as u16) / 2;
+    let y = area.y + (area.height - rows as u16) / 2;
+    let pixel = |column, row| {
+        let image::Rgb([r, g, b]) =
+            *image.get_pixel(column * source_width / width, row * source_height / height);
+        if truecolor {
+            Color::Rgb(r, g, b)
+        } else {
+            let level = |channel| -> u8 { ((u16::from(channel) * 5 + 127) / 255) as u8 };
+            Color::Indexed(16 + 36 * level(r) + 6 * level(g) + level(b))
+        }
+    };
+    let buffer = frame.buffer_mut();
+    for row in 0..rows {
+        for column in 0..width {
+            let cell = &mut buffer[(x + column as u16, y + row as u16)];
+            cell.set_symbol("▀").set_fg(pixel(column, row * 2));
+            if row * 2 + 1 < height {
+                cell.set_bg(pixel(column, row * 2 + 1));
+            }
+        }
+    }
+}
+
 fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
     let palette = app.theme.palette();
     let [caption, meter] = Layout::vertical([
@@ -784,7 +871,7 @@ fn draw_waveform(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     app.waveform_drawn = true;
     let label = if app.local_active {
-        "FLAC LEVELS"
+        "AUDIO LEVELS"
     } else {
         "PLAYBACK MOTION"
     };
@@ -886,14 +973,19 @@ fn draw_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_modal(frame: &mut Frame, palette: &Palette, modal: &Modal, error: Option<&str>) {
+fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
+    let palette = app.theme.palette();
+    let error = app.error.then_some(app.message.as_str());
     let area = frame.area();
     let help = matches!(modal, Modal::Help);
     let width = area.width.saturating_sub(6).min(88);
-    let height = area
-        .height
-        .saturating_sub(4)
-        .min(if help { 24 } else { 18 });
+    let max_height = match modal {
+        Modal::Help => 24,
+        Modal::Cover => 32,
+        Modal::Actions(menu) => menu.actions.len() as u16 + 5,
+        _ => 18,
+    };
+    let height = area.height.saturating_sub(4).min(max_height);
     let rect = Rect::new(
         (area.width - width) / 2,
         (area.height - height) / 2,
@@ -902,6 +994,56 @@ fn draw_modal(frame: &mut Frame, palette: &Palette, modal: &Modal, error: Option
     );
     frame.render_widget(Clear, rect);
     let (title, lines, input, hidden) = match modal {
+        Modal::Cover => {
+            let block = panel(palette, " COVER ");
+            let inner = block.inner(rect);
+            frame.render_widget(block, rect);
+            let [header, art, footer] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+            ])
+            .areas(inner);
+            frame.render_widget(
+                Line::from(app.playback.item.title.as_str()).centered(),
+                header,
+            );
+            if let Some(image) = &app.cover_image {
+                draw_cover(frame, art, image, app.cover_truecolor);
+            } else {
+                let message = if app.cover_loading {
+                    "Loading cover…"
+                } else {
+                    "No cover is available for this track."
+                };
+                frame.render_widget(Line::from(message).centered().fg(palette.muted), art);
+            }
+            frame.render_widget(Line::from("Esc Close").centered().fg(palette.muted), footer);
+            return;
+        }
+        Modal::Actions(menu) => {
+            let block = panel(palette, " TRACK ACTIONS ");
+            let inner = block.inner(rect);
+            frame.render_widget(block, rect);
+            let mut rows = vec![
+                Line::from(menu.item.title.as_str())
+                    .fg(palette.foreground)
+                    .bold(),
+                Line::from(""),
+            ];
+            rows.extend(menu.actions.iter().enumerate().map(|(index, action)| {
+                if index == menu.selected {
+                    Line::from(format!(" › {}", action.label()))
+                        .bg(palette.selected)
+                        .fg(palette.accent)
+                } else {
+                    Line::from(format!("   {}", action.label())).fg(palette.foreground)
+                }
+            }));
+            rows.push(Line::from(" ↑↓ Select · Enter run · Esc close").fg(palette.muted));
+            frame.render_widget(Paragraph::new(rows), inner);
+            return;
+        }
         Modal::Help => (
             " KEYBOARD ",
             vec![
@@ -910,12 +1052,12 @@ fn draw_modal(frame: &mut Frame, palette: &Palette, modal: &Modal, error: Option
                 "  ↑↓ or j/k  Select      Enter  Open / play",
                 "  Backspace  Back      PageDown  More results",
                 "  [ / ]  Search category      a  Add track to queue",
-                "",
+                "  f  Filter list      m / M  Selected / playing actions",
                 "PLAYBACK",
                 "  Space  Play / pause      n / p  Next / previous",
                 "  ← / →  Seek 10 seconds      − / +  Volume",
                 "  s  Mix      r  Loop      Ctrl+Enter  Play collection",
-                "",
+                "  c  Cover art",
                 "ACCOUNT & APP",
                 "  Ctrl+L  Connect Spotify      Ctrl+O  Open Spotify link",
                 "  Ctrl+R  Reload    v  Show / hide bars    q / Ctrl+C  Quit",

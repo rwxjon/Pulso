@@ -12,16 +12,20 @@ session and the temporary OAuth callback listener.
 ```mermaid
 flowchart LR
     User[Keyboard / mouse] --> TUI[Ratatui terminal UI]
+    Desktop[Linux desktop media controls] <-->|MPRIS / D-Bus| Media[MPRIS worker]
+    Media <-->|Playback state / commands| TUI
     TUI --> Catalog[Catalog worker]
     Catalog --> API[Spotify Web API · HTTPS / PKCE]
+    TUI --> Cover[On-demand artwork worker]
+    Cover --> CDN[Spotify image CDN]
     Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
     Player -->|Loopback WebSocket| Soloist[Managed Soloist process]
     Player --> Engine[Optional librespot]
-    Player --> FLAC[Symphonia FLAC decoder]
+    Player --> Local[Symphonia local decoder]
     Engine --> Audio[PulseAudio / PipeWire-Pulse]
     Soloist --> Audio
-    FLAC --> Audio
+    Local --> Audio
 ```
 
 One Cargo package contains the UI, data models, workers, and provider code.
@@ -41,16 +45,18 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/view.rs` | Full-screen layout, visual styling, and terminal rendering. |
 | `tui/theme.rs` | Gruvbox and Classic color palettes. |
 | `tui/preferences.rs` | Playback preferences and serialized background writes. |
+| `tui/cover.rs` | Bounded Spotify cover downloads and thumbnail decoding. |
+| `tui/media.rs` | Linux MPRIS metadata and desktop commands over the session bus. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Audio routing, librespot session, playback events, and cleanup. |
 | `player/soloist.rs` | Soloist child lifecycle, loopback WebSocket, device activation, and playback commands. |
-| `local.rs` | FLAC folder browsing, metadata, decoding, and PulseAudio output. |
+| `local.rs` | Folder browsing, FLAC/MP3/Vorbis metadata and decoding, and PulseAudio output. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
 | `config.rs` | Explicit options, environment, and XDG paths. |
 | `provider.rs`, `providers/spotify.rs` | Existing provider-neutral shell actions and Spotify command translation. |
 | `doctor.rs` | Read-only prerequisite and audio-session checks. |
 
-Spotify and local FLAC share terminal navigation, playback controls, and status
+Spotify and local files share terminal navigation, playback controls, and status
 feedback. Folder reads run on the catalog worker. The audio worker routes
 commands to the selected source and stops the previous source when switching.
 Local decoding and output run on a blocking task outside the terminal loop.
@@ -105,17 +111,27 @@ a retry shortcut. Successful empty results have their own message.
 
 ## Terminal behavior
 
-The UI has explicit input modes for normal navigation, search entry, account setup,
-browser authorization, reference entry, and help. Typing `q` in
+The UI has explicit input modes for normal navigation, search entry, list filtering,
+account setup, browser authorization, reference entry, and help. Typing `q` in
 an input does not quit. Paste is bracketed and control characters are removed.
 Unicode text is not split with byte indices.
 
+List filtering matches title, artist, and album in the items already loaded.
+The filtered rows refer back to the original items, so selection and queue order
+use the source list.
+
 The now-playing panel keeps the seek bar and transport on separate rows.
-Optional playback bars appear beside the track information. The local FLAC
+Optional playback bars appear beside the track information. The local audio
 worker reports peaks from its decoded output samples at most ten times per
 second when enabled. Spotify uses an animation driven by the playback position.
 The animation stops when playback pauses. Pressing `v` hides the bars and
-disables peak calculation for local FLAC.
+disables peak calculation for local files. When Spotify supplies a cover URL, a
+lazy worker fetches and downsizes the image. Rendering uses colored terminal
+cells and supports 256-color and truecolor terminals.
+
+The MPRIS worker is present only while Pulso runs in a Linux session with D-Bus.
+It publishes now-playing metadata and passes desktop commands to the same
+transport as the terminal controls.
 
 The color theme, playback bars, local volume, and the last browsed folder are saved in
 `preferences.json` under the profile data directory. A background writer
