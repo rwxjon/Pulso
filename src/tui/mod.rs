@@ -1,3 +1,5 @@
+mod cover;
+mod media;
 mod preferences;
 mod theme;
 mod view;
@@ -5,7 +7,7 @@ use theme::Theme;
 use view::draw;
 
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
@@ -14,6 +16,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
@@ -196,6 +199,7 @@ impl Input {
 
 enum Modal {
     Help,
+    Cover,
     Client(Input),
     Callback {
         input: Input,
@@ -208,6 +212,32 @@ enum Modal {
     SoloistKey(Input),
     Reference(Input),
     Folder(Input),
+    Actions(Box<ItemMenu>),
+}
+
+#[derive(Clone, Copy)]
+enum ItemAction {
+    Album,
+    Artist,
+    CopyLink,
+    Enqueue,
+}
+
+impl ItemAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Album => "Open album",
+            Self::Artist => "Browse artist albums",
+            Self::CopyLink => "Copy Spotify link",
+            Self::Enqueue => "Add to queue",
+        }
+    }
+}
+
+struct ItemMenu {
+    item: MediaItem,
+    actions: Vec<ItemAction>,
+    selected: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,6 +269,7 @@ struct Content {
     collection: Option<String>,
     load_error: Option<String>,
     selected: usize,
+    filter: Option<ListFilter>,
 }
 impl Default for Content {
     fn default() -> Self {
@@ -250,7 +281,50 @@ impl Default for Content {
             collection: None,
             load_error: None,
             selected: 0,
+            filter: None,
         }
+    }
+}
+
+#[derive(Default)]
+struct ListFilter {
+    input: Input,
+    matches: Vec<usize>,
+}
+
+impl Content {
+    fn visible_len(&self) -> usize {
+        self.filter
+            .as_ref()
+            .map_or(self.items.len(), |filter| filter.matches.len())
+    }
+
+    fn source_index(&self, row: usize) -> Option<usize> {
+        match &self.filter {
+            Some(filter) => filter.matches.get(row).copied(),
+            None => (row < self.items.len()).then_some(row),
+        }
+    }
+
+    fn refresh_filter(&mut self) {
+        if let Some(filter) = &mut self.filter {
+            let query = filter.input.text.to_lowercase();
+            let words: Vec<_> = query.split_whitespace().collect();
+            filter.matches = self
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let fields =
+                        [&item.title, &item.artist, &item.album].map(|text| text.to_lowercase());
+                    words
+                        .iter()
+                        .all(|word| fields.iter().any(|field| field.contains(word)))
+                        .then_some(index)
+                })
+                .collect();
+        }
+        self.selected = self.selected.min(self.visible_len().saturating_sub(1));
     }
 }
 
@@ -313,7 +387,13 @@ impl Playback {
                 self.active = value["is_active"].as_bool().unwrap_or(false);
             }
             "playback_state" => {
-                self.item = MediaItem::from_engine(&value["item"]);
+                let mut item = MediaItem::from_engine(&value["item"]);
+                if !item.uri.is_empty() && item.uri == self.item.uri {
+                    item.cover_url = item.cover_url.or_else(|| self.item.cover_url.take());
+                    item.album_link = item.album_link.or_else(|| self.item.album_link.take());
+                    item.artist_link = item.artist_link.or_else(|| self.item.artist_link.take());
+                }
+                self.item = item;
                 self.playing = value["status"] == "playing";
                 self.buffering = matches!(value["status"].as_str(), Some("loading" | "buffering"));
                 self.position_ms = value["position"]["position_ms"].as_u64().unwrap_or(0);
@@ -342,13 +422,17 @@ struct App {
     nav_cursor: usize,
     sidebar_focus: bool,
     content: Content,
-    history: Vec<Content>,
+    history: Vec<(usize, Content)>,
     search: Input,
     search_edit: bool,
+    filter_edit: bool,
     search_type: usize,
     table: TableState,
     modal: Option<Modal>,
     playback: Playback,
+    cover_image: Option<image::RgbImage>,
+    cover_loading: bool,
+    cover_truecolor: bool,
     queue: Vec<MediaItem>,
     client_id: String,
     signed_in: bool,
@@ -400,10 +484,14 @@ impl App {
             history: Vec::new(),
             search: Input::default(),
             search_edit: false,
+            filter_edit: false,
             search_type: 0,
             table: TableState::default(),
             modal: None,
             playback: Playback::default(),
+            cover_image: None,
+            cover_loading: false,
+            cover_truecolor: false,
             queue: Vec::new(),
             client_id,
             signed_in,
@@ -478,7 +566,10 @@ impl App {
         } else {
             self.playback.volume
         };
-        let volume = current.saturating_add_signed(step).min(100);
+        self.set_volume(current.saturating_add_signed(step).min(100), local);
+    }
+
+    fn set_volume(&mut self, volume: u64, local: bool) {
         if local && self.local_volume != volume {
             self.local_volume = volume;
             self.save_preference(preferences::Change::LocalVolume(volume));
@@ -487,6 +578,59 @@ impl App {
             self.player.command("set_volume", json!({"volume": volume}));
         } else {
             self.notice(format!("Local volume set to {volume}%."), false);
+        }
+    }
+
+    fn media_action(&mut self, action: media::Action) {
+        let ready = self.transport_ready(Transport::TogglePlay);
+        let has_item = !self.playback.item.uri.is_empty();
+        let can_seek = ready && has_item && self.playback.item.duration_ms > 0;
+        match action {
+            media::Action::Play if ready && has_item && !self.playback.playing => {
+                self.transport(Transport::TogglePlay);
+            }
+            media::Action::Pause if ready && self.playback.playing => {
+                self.transport(Transport::TogglePlay);
+            }
+            media::Action::Toggle if has_item => self.transport(Transport::TogglePlay),
+            media::Action::Next => self.transport(Transport::Next),
+            media::Action::Previous if has_item || self.playback.logged_in => {
+                self.transport(Transport::Previous);
+            }
+            media::Action::Stop if ready && has_item => {
+                if self.playback.playing {
+                    self.transport(Transport::TogglePlay);
+                }
+                if can_seek {
+                    self.seek(0);
+                }
+            }
+            media::Action::Seek(delta) if can_seek => {
+                self.seek(self.playback.position().saturating_add_signed(delta));
+            }
+            media::Action::Position(id, ms)
+                if can_seek
+                    && id == media::track_id(&self.playback.item.uri)
+                    && ms <= self.playback.item.duration_ms =>
+            {
+                self.seek(ms);
+            }
+            media::Action::Volume(volume) if ready => self.set_volume(volume, self.local_active),
+            _ => {}
+        }
+    }
+
+    fn media_snapshot(&self) -> media::Snapshot {
+        media::Snapshot {
+            item: self.playback.item.clone(),
+            position_ms: self.playback.position_ms,
+            received: self.playback.received,
+            volume: self.playback.volume,
+            playing: self.playback.playing,
+            ended: self.playback.ended,
+            can_play: self.transport_ready(Transport::TogglePlay),
+            can_next: self.transport_ready(Transport::Next),
+            can_previous: self.transport_ready(Transport::Previous),
         }
     }
 
@@ -499,6 +643,7 @@ impl App {
         self.content.load_error = None;
         if !append {
             self.content.items.clear();
+            self.content.refresh_filter();
             self.content.selected = 0;
             self.content.next = None;
             self.content.source = Some(url.clone());
@@ -513,6 +658,7 @@ impl App {
         self.nav = nav;
         self.nav_cursor = nav;
         self.sidebar_focus = false;
+        self.filter_edit = false;
         self.history.clear();
         self.request_id += 1;
         self.loading = false;
@@ -560,7 +706,11 @@ impl App {
         if self.loading {
             return;
         }
-        let Some(entry) = self.local_entries.get(self.content.selected) else {
+        let Some(entry) = self
+            .content
+            .source_index(self.content.selected)
+            .and_then(|index| self.local_entries.get(index))
+        else {
             return;
         };
         let path = entry.path.clone();
@@ -604,6 +754,8 @@ impl App {
         self.nav = 0;
         self.nav_cursor = 0;
         self.content.collection = None;
+        self.content.filter = None;
+        self.filter_edit = false;
         self.history.clear();
         self.content.title = format!("Results for “{}”", self.search.text.trim());
         match catalog::search_url(self.search.text.trim(), TYPES[self.search_type].1) {
@@ -685,7 +837,106 @@ impl App {
         true
     }
     fn selected(&self) -> Option<MediaItem> {
-        self.content.items.get(self.content.selected).cloned()
+        self.content
+            .items
+            .get(self.content.source_index(self.content.selected)?)
+            .cloned()
+    }
+
+    fn open_actions(&mut self, current: bool) {
+        let item = if current {
+            Some(self.playback.item.clone())
+        } else {
+            self.selected()
+        };
+        let Some(item) = item else { return };
+        let mut actions = Vec::new();
+        if self.signed_in {
+            if item.album_link.is_some() {
+                actions.push(ItemAction::Album);
+            }
+            if item.artist_link.is_some() {
+                actions.push(ItemAction::Artist);
+            }
+        }
+        if item.share_url().is_some() {
+            actions.push(ItemAction::CopyLink);
+            if item.kind == "track" && self.playback.logged_in && !self.local_active {
+                actions.push(ItemAction::Enqueue);
+            }
+        }
+        if actions.is_empty() {
+            self.notice("No Spotify actions for this item.", false);
+        } else {
+            self.modal = Some(Modal::Actions(Box::new(ItemMenu {
+                item,
+                actions,
+                selected: 0,
+            })));
+        }
+    }
+
+    fn run_item_action(&mut self, menu: ItemMenu) {
+        match menu.actions[menu.selected] {
+            ItemAction::Album => {
+                if let Some(link) = menu.item.album_link {
+                    self.browse_item(&link.to_item("album"));
+                }
+            }
+            ItemAction::Artist => {
+                if let Some(link) = menu.item.artist_link {
+                    self.browse_item(&link.to_item("artist"));
+                }
+            }
+            ItemAction::CopyLink => {
+                if let Some(url) = menu.item.share_url() {
+                    let mut out = io::stdout().lock();
+                    let result = write!(out, "\x1b]52;c;{}\x1b\\", STANDARD.encode(url))
+                        .and_then(|()| out.flush());
+                    self.notice(
+                        if result.is_ok() {
+                            "Spotify link sent to the terminal clipboard."
+                        } else {
+                            "Could not write to the terminal clipboard."
+                        },
+                        result.is_err(),
+                    );
+                }
+            }
+            ItemAction::Enqueue => self.enqueue(&menu.item),
+        }
+    }
+
+    fn enqueue(&mut self, item: &MediaItem) {
+        self.player.command(
+            "add_to_queue",
+            json!({"uri":item.uri,"title":item.title,"duration_ms":item.duration_ms}),
+        );
+        self.notice(format!("Adding {} to queue…", item.title), false);
+    }
+
+    fn browse_item(&mut self, item: &MediaItem) -> bool {
+        let Some(url) = item.browse_url() else {
+            return false;
+        };
+        let old = std::mem::replace(
+            &mut self.content,
+            Content {
+                collection: matches!(item.kind.as_str(), "album" | "playlist")
+                    .then(|| item.uri.clone()),
+                title: item.title.clone(),
+                ..Content::default()
+            },
+        );
+        self.filter_edit = false;
+        self.sidebar_focus = false;
+        self.history.push((self.nav, old));
+        if matches!(self.nav, 3 | 5 | LOCAL_NAV) {
+            self.nav = 0;
+            self.nav_cursor = 0;
+        }
+        self.fetch(url, false);
+        true
     }
     fn play(&mut self, selection: PlaySelection) {
         self.use_spotify();
@@ -788,7 +1039,7 @@ impl App {
         }
         if let Some(item) = self.selected() {
             if self.nav == 3 && !force_play {
-                if self.content.selected == 0 {
+                if self.content.source_index(self.content.selected) == Some(0) {
                     self.transport(Transport::Next);
                 } else {
                     self.notice(
@@ -798,19 +1049,7 @@ impl App {
                 }
                 return;
             }
-            if !force_play && let Some(url) = item.browse_url() {
-                let old = std::mem::replace(
-                    &mut self.content,
-                    Content {
-                        collection: matches!(item.kind.as_str(), "album" | "playlist")
-                            .then_some(item.uri),
-                        title: item.title,
-                        ..Content::default()
-                    },
-                );
-                self.history.push(old);
-                self.fetch(url, false);
-            } else {
+            if force_play || !self.browse_item(&item) {
                 let collection = matches!(item.kind.as_str(), "track" | "episode")
                     .then(|| self.content.collection.clone())
                     .flatten();
@@ -833,8 +1072,15 @@ impl App {
         }
     }
     fn back(&mut self) {
-        if let Some(content) = self.history.pop() {
+        self.filter_edit = false;
+        if let Some((nav, content)) = self.history.pop() {
+            self.nav = nav;
+            self.nav_cursor = nav;
             self.content = content;
+            if nav == 3 {
+                self.content.items = self.queue.clone();
+                self.content.refresh_filter();
+            }
             self.request_id += 1;
             self.loading = false;
         }
@@ -850,7 +1096,20 @@ impl App {
                 .content
                 .selected
                 .saturating_add_signed(delta)
-                .min(self.content.items.len().saturating_sub(1));
+                .min(self.content.visible_len().saturating_sub(1));
+        }
+    }
+
+    fn page_down(&mut self) {
+        let close_to_end = self.content.selected + 10 >= self.content.visible_len();
+        if (close_to_end || self.content.filter.is_some())
+            && let Some(url) = self.content.next.clone()
+        {
+            if !self.loading {
+                self.fetch(url, true);
+            }
+        } else {
+            self.move_selection(10);
         }
     }
     fn input(&mut self) -> Option<&mut Input> {
@@ -863,6 +1122,7 @@ impl App {
             ) => Some(input),
             Some(Modal::Callback { input, .. }) => Some(input),
             _ if self.search_edit => Some(&mut self.search),
+            _ if self.filter_edit => self.content.filter.as_mut().map(|filter| &mut filter.input),
             _ => None,
         }
     }
@@ -873,6 +1133,22 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
             return true;
+        }
+        if let Some(Modal::Actions(menu)) = &mut self.modal {
+            match key.code {
+                KeyCode::Esc => self.modal = None,
+                KeyCode::Up | KeyCode::Char('k') => menu.selected = menu.selected.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => {
+                    menu.selected = (menu.selected + 1).min(menu.actions.len() - 1)
+                }
+                KeyCode::Enter => {
+                    if let Some(Modal::Actions(menu)) = self.modal.take() {
+                        self.run_item_action(*menu);
+                    }
+                }
+                _ => {}
+            }
+            return false;
         }
         if self.modal.is_some() {
             if matches!(self.modal, Some(Modal::Exchanging)) {
@@ -969,6 +1245,25 @@ impl App {
             }
             return false;
         }
+        if self.filter_edit {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filter_edit = false;
+                    self.content.filter = None;
+                    self.content.refresh_filter();
+                }
+                KeyCode::Enter => self.filter_edit = false,
+                KeyCode::PageDown => self.page_down(),
+                _ => {
+                    if let Some(filter) = &mut self.content.filter {
+                        filter.input.key(key);
+                        self.content.selected = 0;
+                        self.content.refresh_filter();
+                    }
+                }
+            }
+            return false;
+        }
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('o') if ctrl && self.nav == LOCAL_NAV => {
@@ -986,6 +1281,21 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('c') if !ctrl => {
+                if self.playback.item.cover_url.is_some() {
+                    self.modal = Some(Modal::Cover);
+                } else {
+                    self.notice("No cover is available for this track.", false);
+                }
+            }
+            KeyCode::Char('f') if !ctrl && self.nav != 5 && !self.needs_catalog_setup() => {
+                self.filter_edit = true;
+                self.sidebar_focus = false;
+                self.content.filter.get_or_insert_with(ListFilter::default);
+                self.content.refresh_filter();
+            }
+            KeyCode::Char('m') if !ctrl => self.open_actions(false),
+            KeyCode::Char('M') if !ctrl => self.open_actions(true),
             KeyCode::Char('t') if self.nav == 5 && !ctrl => {
                 self.theme = self.theme.next();
                 self.save_preference(preferences::Change::Theme(self.theme));
@@ -1014,25 +1324,19 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Home => self.content.selected = 0,
-            KeyCode::End => self.content.selected = self.content.items.len().saturating_sub(1),
+            KeyCode::End => self.content.selected = self.content.visible_len().saturating_sub(1),
             KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::PageDown => {
-                if self.content.selected + 10 >= self.content.items.len()
-                    && let Some(url) = self.content.next.clone()
-                {
-                    if !self.loading {
-                        self.fetch(url, true);
-                    }
-                } else {
-                    self.move_selection(10);
-                }
-            }
+            KeyCode::PageDown => self.page_down(),
             KeyCode::Enter if self.sidebar_focus => self.navigate(self.nav_cursor),
             KeyCode::Enter if self.needs_catalog_setup() => self.login(),
             KeyCode::Enter => self.open(ctrl),
             KeyCode::Esc if self.pending_play.is_some() => {
                 self.pending_play = None;
                 self.notice("Pending playback cancelled.", false);
+            }
+            KeyCode::Esc if self.content.filter.is_some() => {
+                self.content.filter = None;
+                self.content.refresh_filter();
             }
             KeyCode::Backspace if self.nav == LOCAL_NAV => {
                 if let Some(parent) = self.local_folder.parent() {
@@ -1059,11 +1363,7 @@ impl App {
             }
             KeyCode::Char('a') if !self.local_active => {
                 if let Some(item) = self.selected().filter(|i| i.kind == "track") {
-                    self.player.command(
-                        "add_to_queue",
-                        json!({"uri":item.uri,"title":item.title,"duration_ms":item.duration_ms}),
-                    );
-                    self.notice(format!("Adding {} to queue…", item.title), false);
+                    self.enqueue(&item);
                 }
             }
             KeyCode::Char('[') | KeyCode::Char(']') if self.nav == 0 && self.signed_in => {
@@ -1147,12 +1447,15 @@ impl App {
                     .collect();
                 self.content.selected = 0;
                 if remember {
+                    self.content.filter = None;
+                    self.filter_edit = false;
                     self.save_preference(preferences::Change::LocalFolder(path.clone()));
                 }
+                self.content.refresh_filter();
                 self.local_folder = path;
                 self.local_entries = entries;
                 self.notice(
-                    "Enter opens folders or plays FLAC · Ctrl+O opens a path",
+                    "Enter opens folders or plays audio · Ctrl+O opens a path",
                     false,
                 );
             }
@@ -1164,6 +1467,7 @@ impl App {
                     self.content.items = page.items;
                 }
                 self.content.next = page.next;
+                self.content.refresh_filter();
                 self.notice(
                     format!(
                         "{} items{}",
@@ -1227,8 +1531,10 @@ impl App {
                         volume,
                     } => {
                         self.local_format = track.bit_depth.map_or_else(
-                            || format!("FLAC · {} Hz", track.sample_rate),
-                            |bits| format!("FLAC · {bits}-bit · {} Hz", track.sample_rate),
+                            || format!("{} · {} Hz", track.codec, track.sample_rate),
+                            |bits| {
+                                format!("{} · {bits}-bit · {} Hz", track.codec, track.sample_rate)
+                            },
                         );
                         self.playback.item = track.item;
                         self.playback.playing = playing;
@@ -1251,6 +1557,25 @@ impl App {
             _ if self.local_active => {}
             player::Event::Message(value) => {
                 self.playback.event(&value);
+                if value["type"] == "playback_state" && !self.playback.item.uri.is_empty() {
+                    let item = &mut self.playback.item;
+                    if let Some(known) = self
+                        .content
+                        .items
+                        .iter()
+                        .chain(self.history.iter().flat_map(|(_, view)| &view.items))
+                        .chain(&self.queue)
+                        .find(|known| known.uri == item.uri)
+                    {
+                        item.cover_url = item.cover_url.take().or_else(|| known.cover_url.clone());
+                        item.album_link =
+                            item.album_link.take().or_else(|| known.album_link.clone());
+                        item.artist_link = item
+                            .artist_link
+                            .take()
+                            .or_else(|| known.artist_link.clone());
+                    }
+                }
                 if value["type"] == "auth_state" && !self.playback.logged_in {
                     self.playback = Playback {
                         connected: true,
@@ -1259,6 +1584,7 @@ impl App {
                     self.queue.clear();
                     if self.nav == 3 {
                         self.content.items.clear();
+                        self.content.refresh_filter();
                     }
                 }
                 if value["type"] == "playback_state" && self.playback.playing {
@@ -1276,7 +1602,7 @@ impl App {
                     let known: std::collections::HashMap<_, _> = self
                         .queue
                         .iter()
-                        .chain(self.history.iter().flat_map(|view| &view.items))
+                        .chain(self.history.iter().flat_map(|(_, view)| &view.items))
                         .chain(&self.content.items)
                         .filter(|item| item.title != item.uri)
                         .map(|item| (item.uri.as_str(), item))
@@ -1298,6 +1624,7 @@ impl App {
                         .unwrap_or_default();
                     if self.nav == 3 {
                         self.content.items = self.queue.clone();
+                        self.content.refresh_filter();
                     }
                 }
                 if value["type"] == "error" {
@@ -1328,6 +1655,7 @@ impl App {
                 self.queue.clear();
                 if self.nav == 3 {
                     self.content.items.clear();
+                    self.content.refresh_filter();
                 }
             }
         }
@@ -1389,6 +1717,7 @@ pub fn run(
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
+    app.cover_truecolor = cover::truecolor();
     app.streaming_authorized = streaming_authorized;
     app.theme = prefs.theme;
     app.show_waveform = prefs.show_waveform;
@@ -1406,6 +1735,8 @@ pub fn run(
     }
     let mut dirty = true;
     let mut last_draw = Instant::now();
+    let media = media::Controller::spawn();
+    let mut artwork = None;
     loop {
         dirty |= app.poll_sign_in();
         while let Ok(event) = app.player.rx.try_recv() {
@@ -1415,6 +1746,22 @@ pub fn run(
         while let Ok(event) = catalog_rx.try_recv() {
             app.catalog_event(event);
             dirty = true;
+        }
+        if let Some(media) = &media {
+            for action in media.actions.try_iter() {
+                app.media_action(action);
+            }
+            if dirty {
+                media.publish(|| app.media_snapshot());
+            }
+        }
+        let url = app.playback.item.cover_url.as_deref();
+        if url.is_some() || artwork.is_some() {
+            dirty |= artwork.get_or_insert_with(cover::Loader::spawn).update(
+                url,
+                &mut app.cover_image,
+                &mut app.cover_loading,
+            );
         }
         if app
             .preference_writer
@@ -1448,11 +1795,17 @@ pub fn run(
                 Event::Paste(text) => {
                     if let Some(input) = app.input() {
                         input.paste(&text);
+                        if app.filter_edit {
+                            app.content.selected = 0;
+                            app.content.refresh_filter();
+                        }
                     }
                     dirty = true;
                 }
                 Event::Resize(_, _) => dirty = true,
-                Event::Mouse(mouse) if app.modal.is_none() && !app.search_edit => {
+                Event::Mouse(mouse)
+                    if app.modal.is_none() && !app.search_edit && !app.filter_edit =>
+                {
                     match mouse.kind {
                         MouseEventKind::ScrollDown => app.move_selection(3),
                         MouseEventKind::ScrollUp => app.move_selection(-3),
@@ -1483,7 +1836,7 @@ pub fn run(
                             } else if app.list_rect.contains(point) {
                                 let row =
                                     usize::from(mouse.row - app.list_rect.y) + app.table.offset();
-                                if row < app.content.items.len() {
+                                if row < app.content.visible_len() {
                                     app.content.selected = row;
                                     app.sidebar_focus = false;
                                 }
@@ -1738,6 +2091,103 @@ mod tests {
     }
 
     #[test]
+    fn filtering_selects_original_items_and_applies_to_loaded_pages() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.nav = 2;
+        let track = |title: &str, artist: &str, album: &str| MediaItem {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            ..MediaItem::default()
+        };
+        app.content.items = vec![
+            track("Other song", "Other artist", "Other album"),
+            track("One More Time", "Daft Punk", "Discovery"),
+        ];
+        let mut key = |code| app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        key(KeyCode::Char('f'));
+        for ch in "PUNK discovery".chars() {
+            key(KeyCode::Char(ch));
+        }
+        key(KeyCode::Enter);
+        assert_eq!(app.content.visible_len(), 1);
+        assert_eq!(app.content.source_index(0), Some(1));
+        assert_eq!(app.selected().unwrap().title, "One More Time");
+        app.catalog_event(CatalogEvent::Page {
+            id: app.request_id,
+            page: Page {
+                items: vec![
+                    track("Digital Love", "Daft Punk", "Discovery"),
+                    track("Da Funk", "Daft Punk", "Homework"),
+                ],
+                next: None,
+            },
+            append: true,
+        });
+        assert_eq!(app.content.visible_len(), 2);
+        let screen = screen_text(&mut app, 95, 25);
+        assert!(screen.contains("2/4") && screen.contains("Digital Love"));
+        assert!(!screen.contains("Da Funk"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.content.visible_len(), 4);
+    }
+
+    #[test]
+    fn item_actions_open_the_linked_album_and_return_to_the_list() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new(
+            Player::fake(),
+            tx,
+            String::new(),
+            true,
+            SpotifyEngine::Soloist,
+        );
+        app.nav = 2;
+        app.content.items = vec![MediaItem::from_api(&json!({
+            "type": "track", "name": "Digital Love", "uri": "spotify:track:0123456789abcdefghijAB",
+            "album": {"name": "Discovery", "uri": "spotify:album:0123456789abcdefghijCD"},
+            "artists": [{"name": "Daft Punk", "uri": "spotify:artist:0123456789abcdefghijEF"}]
+        })).unwrap()];
+        assert_eq!(
+            app.content.items[0].share_url().as_deref(),
+            Some("https://open.spotify.com/track/0123456789abcdefghijAB")
+        );
+        app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        let screen = screen_text(&mut app, 72, 22);
+        for label in ["Open album", "Browse artist albums", "Copy Spotify link"] {
+            assert!(screen.contains(label));
+        }
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            matches!(rx.try_recv(), Ok(CatalogRequest::Fetch { url, .. }) if url.contains("/albums/0123456789abcdefghijCD/tracks"))
+        );
+        assert_eq!(app.content.title, "Discovery");
+        app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.selected().unwrap().title, "Digital Love");
+    }
+
+    #[test]
+    fn cover_opens_on_a_compact_terminal_without_hiding_track_details() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.playback.item.title = "Discovery".into();
+        app.playback.item.uri = "spotify:track:0123456789abcdefghijAB".into();
+        app.playback.item.cover_url = Some("https://i.scdn.co/image/example".into());
+        app.cover_image = Some(image::RgbImage::from_pixel(
+            32,
+            32,
+            image::Rgb([17, 29, 47]),
+        ));
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let screen = screen_text(&mut app, 72, 22);
+        assert!(screen.contains(" COVER ") && screen.contains("Discovery"));
+        assert!(screen.contains("▀▀▀") && screen.contains("Esc Close"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
     fn catalog_notices_do_not_hide_audio_errors() {
         let mut app = test_app();
         app.signed_in = true;
@@ -1969,6 +2419,7 @@ mod tests {
                 album: album.into(),
                 kind: "track".into(),
                 duration_ms: 230000 + i as u64 * 10000,
+                ..MediaItem::default()
             });
         }
         app.playback.item = app.content.items[0].clone();

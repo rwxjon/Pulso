@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "A lightweight terminal music player, starting with Spotify"
 license = "MIT"
@@ -26,12 +26,14 @@ librespot-playback = { git = "https://github.com/librespot-org/librespot", rev =
 librespot-connect = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-metadata = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 log = "0.4"
 libc = "0.2"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+mpris-server = { version = "0.11", features = ["tokio"] }
 
 [dev-dependencies]
 tempfile = "3"

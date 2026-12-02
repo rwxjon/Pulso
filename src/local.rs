@@ -16,11 +16,11 @@ use libpulse_simple_binding::Simple;
 use symphonia::{
     core::{
         audio::SampleBuffer,
-        codecs::{CODEC_TYPE_FLAC, Decoder, DecoderOptions},
+        codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_VORBIS, Decoder, DecoderOptions},
         errors::Error,
         formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
         io::{MediaSourceStream, MediaSourceStreamOptions},
-        meta::{MetadataOptions, StandardTagKey},
+        meta::{MetadataOptions, MetadataRevision, StandardTagKey},
         probe::Hint,
     },
     default::{get_codecs, get_probe},
@@ -64,9 +64,11 @@ pub fn read_folder(path: &Path) -> Result<(PathBuf, Vec<Entry>)> {
         };
         if kind.is_dir()
             || (kind.is_file()
-                && item
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flac")))
+                && item.extension().is_some_and(|ext| {
+                    ["flac", "mp3", "ogg", "oga"]
+                        .iter()
+                        .any(|supported| ext.eq_ignore_ascii_case(supported))
+                }))
         {
             entries.push(Entry {
                 path: item,
@@ -89,11 +91,12 @@ pub struct Track {
     pub item: MediaItem,
     pub bit_depth: Option<u32>,
     pub sample_rate: u32,
+    pub codec: &'static str,
 }
 
 pub enum Update {
     State {
-        track: Track,
+        track: Box<Track>,
         playing: bool,
         ended: bool,
         position_ms: u64,
@@ -144,60 +147,80 @@ impl Handle {
     }
 }
 
-struct Flac {
+struct AudioFile {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
     track: Track,
     track_id: u32,
     channels: u8,
     total_frames: Option<u64>,
+    start_ts: u64,
     samples: Option<SampleBuffer<i32>>,
     sample_offset: usize,
     frame: u64,
     seek_target: Option<u64>,
 }
 
-impl Flac {
+impl AudioFile {
     fn open(path: &Path) -> Result<Self> {
-        ensure!(path.metadata()?.is_file(), "Choose a regular FLAC file");
-        let file = File::open(path).context("Could not open this FLAC file")?;
+        ensure!(path.metadata()?.is_file(), "Choose a regular audio file");
+        let file = File::open(path).context("Could not open this audio file")?;
         let source = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
-        hint.with_extension("flac");
-        let mut format = get_probe()
+        if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+            hint.with_extension(&ext.to_ascii_lowercase());
+        }
+        let mut probed = get_probe()
             .format(
                 &hint,
                 source,
-                &FormatOptions::default(),
+                &FormatOptions {
+                    enable_gapless: true,
+                    ..FormatOptions::default()
+                },
                 &MetadataOptions::default(),
             )
-            .context("Could not read the audio file")?
-            .format;
-        let stream = format
-            .default_track()
-            .context("The file contains no audio stream")?;
+            .context("Could not read the audio file")?;
+        let stream = probed
+            .format
+            .tracks()
+            .iter()
+            .find(|track| {
+                matches!(
+                    track.codec_params.codec,
+                    CODEC_TYPE_FLAC | CODEC_TYPE_MP3 | CODEC_TYPE_VORBIS
+                )
+            })
+            .context("Choose a FLAC, MP3, or Ogg Vorbis file")?;
         let params = &stream.codec_params;
-        ensure!(params.codec == CODEC_TYPE_FLAC, "Choose a FLAC audio file");
+        let codec = match params.codec {
+            CODEC_TYPE_FLAC => "FLAC",
+            CODEC_TYPE_MP3 => "MP3",
+            _ => "OGG VORBIS",
+        };
         let sample_rate = params
             .sample_rate
             .filter(|rate| *rate > 0)
-            .context("Missing FLAC sample rate")?;
+            .context("Missing audio sample rate")?;
         let channels = params
             .channels
             .map(|channels| channels.count())
-            .context("Missing FLAC channel layout")?;
+            .context("Missing audio channel layout")?;
         ensure!(
             (1..=2).contains(&channels),
-            "Pulso currently supports mono and stereo FLAC files"
+            "Pulso currently supports mono and stereo local audio"
         );
         let total_frames = params.n_frames;
-        let bit_depth = params.bits_per_sample;
+        let bit_depth = (codec == "FLAC")
+            .then_some(params.bits_per_sample)
+            .flatten();
+        let start_ts = params.start_ts;
         let track_id = stream.id;
         let decoder = get_codecs().make(params, &DecoderOptions::default())?;
 
         let mut item = MediaItem {
             uri: url::Url::from_file_path(path)
-                .map_err(|()| anyhow::anyhow!("Could not resolve FLAC path"))?
+                .map_err(|()| anyhow::anyhow!("Could not resolve the audio file path"))?
                 .into(),
             title: path
                 .file_stem()
@@ -207,30 +230,27 @@ impl Flac {
             duration_ms: total_frames.map_or(0, |frames| millis(frames, sample_rate)),
             ..MediaItem::default()
         };
-        if let Some(metadata) = format.metadata().current() {
-            for tag in metadata.tags() {
-                let value = clean(&tag.value.to_string());
-                if !value.is_empty() {
-                    match tag.std_key {
-                        Some(StandardTagKey::TrackTitle) => item.title = value,
-                        Some(StandardTagKey::Artist) => item.artist = value,
-                        Some(StandardTagKey::Album) => item.album = value,
-                        _ => {}
-                    }
-                }
-            }
+        if let Some(mut metadata) = probed.metadata.get()
+            && let Some(revision) = metadata.skip_to_latest()
+        {
+            apply_metadata(&mut item, revision);
+        }
+        if let Some(revision) = probed.format.metadata().skip_to_latest() {
+            apply_metadata(&mut item, revision);
         }
         Ok(Self {
-            format,
+            format: probed.format,
             decoder,
             track: Track {
                 item,
                 bit_depth,
                 sample_rate,
+                codec,
             },
             track_id,
             channels: channels as u8,
             total_frames,
+            start_ts,
             samples: None,
             sample_offset: 0,
             frame: 0,
@@ -247,13 +267,13 @@ impl Flac {
             .seek(
                 SeekMode::Accurate,
                 SeekTo::TimeStamp {
-                    ts: frame,
+                    ts: frame.saturating_add(self.start_ts),
                     track_id: self.track_id,
                 },
             )
-            .context("Could not seek in this FLAC file")?;
+            .context("Could not seek in this audio file")?;
         self.decoder.reset();
-        self.frame = position.required_ts;
+        self.frame = position.required_ts.saturating_sub(self.start_ts);
         self.seek_target = Some(position.required_ts);
         self.sample_offset = self.samples.as_ref().map_or(0, |samples| samples.len());
         Ok(())
@@ -283,17 +303,26 @@ impl Flac {
                 Ok(packet) => packet,
                 Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                     ensure!(
-                        self.total_frames.is_none_or(|frames| self.frame >= frames),
+                        self.track.codec != "FLAC"
+                            || self.total_frames.is_none_or(|frames| self.frame >= frames),
                         "The FLAC file ended before its declared duration"
                     );
                     return Ok(false);
                 }
-                Err(error) => return Err(error).context("Could not read the next FLAC frame"),
+                Err(error) => return Err(error).context("Could not read the next audio packet"),
             };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
             let decoded = self
                 .decoder
                 .decode(&packet)
-                .context("Could not decode this FLAC frame")?;
+                .context("Could not decode this audio packet")?;
+            ensure!(
+                decoded.spec().rate == self.track.sample_rate
+                    && decoded.spec().channels.count() == channels,
+                "The local file changed audio format during playback"
+            );
             let buffer = self.samples.get_or_insert_with(|| {
                 SampleBuffer::new(decoded.capacity() as u64, *decoded.spec())
             });
@@ -308,14 +337,31 @@ impl Flac {
             self.sample_offset = skip * channels;
             if skip < frames {
                 self.seek_target = None;
-                self.frame = packet.ts() + skip as u64;
+                self.frame = packet
+                    .ts()
+                    .saturating_add(skip as u64)
+                    .saturating_sub(self.start_ts);
+            }
+        }
+    }
+}
+
+fn apply_metadata(item: &mut MediaItem, revision: &MetadataRevision) {
+    for tag in revision.tags() {
+        let value = clean(&tag.value.to_string());
+        if !value.is_empty() {
+            match tag.std_key {
+                Some(StandardTagKey::TrackTitle) => item.title = value,
+                Some(StandardTagKey::Artist) => item.artist = value,
+                Some(StandardTagKey::Album) => item.album = value,
+                _ => {}
             }
         }
     }
 }
 
 struct Playback {
-    flac: Flac,
+    file: AudioFile,
     output: Simple,
     playing: bool,
     ended: bool,
@@ -325,15 +371,15 @@ struct Playback {
 
 impl Playback {
     fn open(path: &Path, volume: u64) -> Result<Self> {
-        let flac = Flac::open(path)?;
+        let file = AudioFile::open(path)?;
         let spec = Spec {
             format: Format::S32le,
-            channels: flac.channels,
-            rate: flac.track.sample_rate,
+            channels: file.channels,
+            rate: file.track.sample_rate,
         };
         ensure!(
             spec.is_valid(),
-            "PulseAudio does not support this FLAC format"
+            "PulseAudio does not support this local audio format"
         );
         let attr = BufferAttr {
             maxlength: u32::MAX,
@@ -347,14 +393,14 @@ impl Playback {
             "Pulso",
             Direction::Playback,
             None,
-            "Local FLAC",
+            "Local audio",
             &spec,
             None,
             Some(&attr),
         )
         .context("Could not open the default PulseAudio or PipeWire output")?;
         Ok(Self {
-            flac,
+            file,
             output,
             playing: true,
             ended: false,
@@ -364,12 +410,12 @@ impl Playback {
     }
 
     fn audible_frame(&self) -> u64 {
-        if self.flac.frame == 0 {
+        if self.file.frame == 0 {
             return 0;
         }
         let latency = self.output.get_latency().map_or(0, |latency| latency.0);
-        self.flac.frame.saturating_sub(
-            latency.saturating_mul(u64::from(self.flac.track.sample_rate)) / 1_000_000,
+        self.file.frame.saturating_sub(
+            latency.saturating_mul(u64::from(self.file.track.sample_rate)) / 1_000_000,
         )
     }
 
@@ -377,13 +423,13 @@ impl Playback {
         let position = if self.playing {
             self.audible_frame()
         } else {
-            self.flac.frame
+            self.file.frame
         };
         let _ = events.send(Update::State {
-            track: self.flac.track.clone(),
+            track: Box::new(self.file.track.clone()),
             playing: self.playing,
             ended: self.ended,
-            position_ms: millis(position, self.flac.track.sample_rate),
+            position_ms: millis(position, self.file.track.sample_rate),
             volume: self.volume,
         });
     }
@@ -412,7 +458,7 @@ impl Playback {
                     match control {
                         Control::Play => {
                             if self.ended {
-                                self.flac.seek(0)?;
+                                self.file.seek(0)?;
                             }
                             self.ended = false;
                             self.playing = true;
@@ -422,15 +468,15 @@ impl Playback {
                             self.output
                                 .flush()
                                 .context("Could not pause the audio output")?;
-                            self.flac.seek(frame)?;
+                            self.file.seek(frame)?;
                             self.playing = false;
                         }
                         Control::Seek(ms) => {
                             self.output
                                 .flush()
                                 .context("Could not seek the audio output")?;
-                            self.flac.seek(
-                                ms.saturating_mul(u64::from(self.flac.track.sample_rate)) / 1000,
+                            self.file.seek(
+                                ms.saturating_mul(u64::from(self.file.track.sample_rate)) / 1000,
                             )?;
                             self.ended = false;
                         }
@@ -440,7 +486,7 @@ impl Playback {
                     self.emit(events);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    if self.flac.step(&mut self.pcm, self.volume)? {
+                    if self.file.step(&mut self.pcm, self.volume)? {
                         self.output
                             .write(&self.pcm)
                             .context("Could not write to the audio output")?;
@@ -455,7 +501,7 @@ impl Playback {
                     } else {
                         self.output
                             .drain()
-                            .context("Could not finish the FLAC output")?;
+                            .context("Could not finish the local audio output")?;
                         self.playing = false;
                         self.ended = true;
                         self.emit(events);
@@ -505,7 +551,7 @@ mod tests {
     #[test]
     fn decodes_twenty_four_bit_samples_and_seeks_without_output() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/local-24bit.flac");
-        let mut flac = Flac::open(&path).unwrap();
+        let mut flac = AudioFile::open(&path).unwrap();
         assert_eq!(flac.track.bit_depth, Some(24));
         assert_eq!(flac.track.sample_rate, 48_000);
         assert_eq!(flac.track.item.title, "Pulso PCM fixture");
@@ -537,15 +583,43 @@ mod tests {
     }
 
     #[test]
-    fn scans_flac_and_directories_without_following_them_recursively() {
+    fn decodes_lossy_formats_and_reads_tags_without_output() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for (file, title, codec) in [
+            ("local-test.mp3", "Pulso MP3 fixture", "MP3"),
+            ("local-test.ogg", "Pulso Vorbis fixture", "OGG VORBIS"),
+        ] {
+            let mut audio = AudioFile::open(&fixtures.join(file)).unwrap();
+            assert_eq!(audio.track.item.title, title);
+            assert_eq!(audio.track.item.artist, "Pulso tests");
+            assert_eq!(audio.track.codec, codec);
+            assert_eq!(audio.track.sample_rate, 44_100);
+            assert_eq!(audio.track.bit_depth, None);
+            let mut pcm = Vec::new();
+            assert!(audio.step(&mut pcm, 100).unwrap());
+            assert!(!pcm.is_empty());
+            let target = 22_050;
+            audio.seek(target).unwrap();
+            assert!(audio.step(&mut pcm, 100).unwrap());
+            assert!(!pcm.is_empty());
+            assert!(audio.frame > target);
+        }
+    }
+
+    #[test]
+    fn scans_supported_extensions_without_following_directories_recursively() {
         let temp = tempfile::tempdir().unwrap();
         fs::create_dir(temp.path().join("Album")).unwrap();
         fs::write(temp.path().join("Track.FLAC"), []).unwrap();
+        fs::write(temp.path().join("MP3.MP3"), []).unwrap();
+        fs::write(temp.path().join("Vorbis.OGG"), []).unwrap();
         fs::write(temp.path().join("Cover.png"), []).unwrap();
         fs::write(temp.path().join("Album/Hidden.flac"), []).unwrap();
         let (_, entries) = read_folder(temp.path()).unwrap();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 4);
         assert!(entries[0].directory);
-        assert_eq!(entries[1].label(), "Track.FLAC");
+        assert_eq!(entries[1].label(), "MP3.MP3");
+        assert_eq!(entries[2].label(), "Track.FLAC");
+        assert_eq!(entries[3].label(), "Vorbis.OGG");
     }
 }

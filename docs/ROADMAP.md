@@ -54,13 +54,18 @@ Spotify catalog and audio authorization.
 - [x] Display recognized Soloist pairing failures and restart Soloist from Settings.
 - [x] Rework Now Playing with a full-width seek bar and optional playback bars.
 - [x] Keep search controls in Search and give collection views more room.
-- [x] Display measured audio levels for local FLAC.
+- [x] Display measured audio levels for local files.
 - [x] Remember playback bars, local volume, and the last browsed folder.
 - [x] Default to Gruvbox Dark and remember the selected color theme.
 - [x] Read current playlist items and display catalog errors inline.
+- [x] Filter loaded lists and apply the same filter to later pages.
+- [x] Add an item action menu for opening albums and artists, copying Spotify links, and enqueueing.
+- [x] Expose Linux desktop media keys and now-playing metadata with MPRIS.
+- [x] Display available Spotify covers in the player and in a larger terminal view.
 - [ ] Improve first-use setup and document Spotify developer-mode account restrictions.
 - [ ] Keyboard rebinding and more playback preferences.
-- [ ] Better catalog artwork display when terminal capabilities permit it.
+- [ ] Add view-specific sorting and define how it interacts with pagination.
+- [ ] Investigate editable queues and Spotify audio-level telemetry.
 - [ ] Refine narrow-terminal layouts, accessibility, and focus visibility.
 - [ ] Measure full-stack RSS, CPU, startup time, and cache growth.
 - [ ] Verify delivered lossless stream quality when using Soloist.
@@ -69,7 +74,8 @@ Spotify catalog and audio authorization.
 
 - [x] Browse folders and play mono or stereo FLAC with track tags.
 - [x] Select a local file or a Spotify track from the same terminal interface.
-- [ ] Add common lossy formats and multichannel FLAC.
+- [x] Decode mono and stereo MP3 and Ogg Vorbis with track tags.
+- [ ] Add multichannel FLAC.
 - [ ] Index a searchable library across multiple folders.
 - [ ] Add a local queue, gapless playback, and queue persistence.
 - [ ] Prove the shared catalog/playback boundaries with a second implementation.

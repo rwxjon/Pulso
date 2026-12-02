@@ -4,7 +4,7 @@
 
 Pulso is a full-screen music player written in Rust. Open `pulso` and stay in one
 terminal. Search Spotify, browse your library, manage the queue, or play local
-FLAC files.
+FLAC, MP3, and Ogg Vorbis files.
 
 ## Open the player
 
@@ -18,17 +18,20 @@ Pulso (`pulseaudio-libs-devel` on Fedora or `libpulse-dev` on Debian/Ubuntu).
 Spotify playback uses Premium and defaults to
 [Spotify Soloist](https://developer.spotify.com/documentation/soloist). Install
 Soloist 1.4 or later separately. Pulso starts and stops it when needed.
-Local FLAC playback uses PulseAudio or PipeWire-Pulse.
+Local playback uses PulseAudio or PipeWire-Pulse.
 
 ## Inside Pulso
 
-- **Search:** tracks, albums, artists, and playlists; open collections and play results.
+- **Search:** tracks, albums, artists, and playlists. Open collections, play results,
+  and filter the items loaded in any list.
 - **Liked songs, playlists, recently played:** your real Spotify library, with pagination.
 - **Queue:** upcoming tracks in playback order. Add a song with `a` or skip to
   the next queued track with `n`.
-- **Now playing:** title, artist, album, elapsed time, progress, volume, shuffle, and repeat.
+- **Now playing:** title, artist, album, available Spotify artwork, elapsed time,
+  progress, volume, shuffle, and repeat.
 - **Settings:** connect the catalog, authorize playback, and retry audio.
-- **Local files:** browse folders and play mono or stereo FLAC with its embedded tags.
+- **Local files:** browse folders and play mono or stereo FLAC, MP3, and Ogg Vorbis
+  with embedded tags.
 - **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.
 
 Pulso starts with [Gruvbox Dark](https://github.com/morhetz/gruvbox). In
@@ -37,14 +40,14 @@ remembers the selected theme.
 
 Network requests and audio events are processed outside the drawing loop. Pulso
 updates progress twice per second, or up to ten times per second while the
-playback bars are visible. Local FLAC bars show the signal level from decoded
+playback bars are visible. Local audio bars show the signal level from decoded
 audio. Spotify bars are a playback animation.
 Press **v** to hide or show the bars. Pulso remembers the setting.
 
-## Play local FLAC
+## Play local files
 
 Press **7** for Local files. Open a folder with **Ctrl+O** and press **Enter**
-on a FLAC file to play it. **Space** pauses or resumes, **← / →** seek, and
+on an audio file to play it. **Space** pauses or resumes, **← / →** seek, and
 **− / +** adjust volume. Press **Backspace** to open the parent folder.
 Pulso remembers the local volume and the last folder you opened while browsing.
 
@@ -87,6 +90,8 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | `Ctrl+Enter` | Play selected collection where the terminal supports it |
 | `Backspace` | Previous collection |
 | `PageDown` | Move down / load the next page |
+| `f` | Filter loaded items by title, artist, or album. Enter keeps the filter, Esc clears it |
+| `m` / `M` | Open available actions for the selected or now-playing item |
 | `[` / `]` | Previous / next search category |
 | `Space` | Play / pause |
 | `n` / `p` | Next / previous track |
@@ -94,6 +99,7 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | `−` / `+` | Volume down / up |
 | `s` / `r` | Shuffle / cycle repeat mode |
 | `v` | Show or hide playback bars |
+| `c` | Open the playing track's cover when available |
 | `t` in Settings | Switch between Gruvbox and Classic |
 | `a` | Add selected track to queue |
 | `Ctrl+L` | Connect or reconnect catalog account |
@@ -104,6 +110,12 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 
 The playback strip also has clickable controls. Click the progress bar to
 seek directly. **Loop** cycles through off, collection, and single-track repeat.
+While a filter is active, **PageDown** can load the next catalog page and apply
+the same filter to it. Copying a Spotify link from the actions menu requires
+terminal clipboard support (OSC 52).
+
+On Linux desktops with an MPRIS-compatible media controller and a D-Bus session,
+hardware media keys control Pulso while its terminal is open.
 
 ## Quality
 
@@ -112,9 +124,9 @@ Choose the device quality in Spotify. Pulso's playback controls do not report
 the delivered stream quality. The optional `--spotify-engine librespot` requests
 Spotify's 320 kbps lossy quality setting.
 
-Local FLAC is decoded at its source sample rate and sent as 32-bit integer PCM.
-The header shows the file's sample rate and bit depth. System mixing, volume,
-and audio hardware determine the final output.
+Local audio is decoded at its source sample rate and sent as 32-bit integer PCM.
+The header shows the codec and sample rate, plus the source bit depth for FLAC
+when available. System mixing, volume, and audio hardware determine the final output.
 
 ## Configuration and development
 

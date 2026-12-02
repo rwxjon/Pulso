@@ -21,7 +21,7 @@ const AUDIO_REDIRECT_URI: &str = "http://127.0.0.1:5588/login";
 const SCOPES: &str =
     "user-library-read playlist-read-private playlist-read-collaborative user-read-recently-played";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MediaItem {
     pub uri: String,
     pub title: String,
@@ -29,6 +29,44 @@ pub struct MediaItem {
     pub album: String,
     pub kind: String,
     pub duration_ms: u64,
+    pub album_link: Option<MediaLink>,
+    pub artist_link: Option<MediaLink>,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaLink {
+    pub uri: String,
+    pub title: String,
+}
+
+impl MediaLink {
+    fn new(uri: &Value, title: &Value, kind: &str) -> Option<Self> {
+        let uri = uri.as_str()?;
+        let (actual_kind, _) = spotify_identity(uri)?;
+        (kind == actual_kind).then(|| Self {
+            uri: uri.to_owned(),
+            title: title
+                .as_str()
+                .map(clean)
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| kind.to_owned()),
+        })
+    }
+
+    pub fn to_item(&self, kind: &str) -> MediaItem {
+        MediaItem {
+            uri: self.uri.clone(),
+            title: self.title.clone(),
+            kind: kind.to_owned(),
+            ..MediaItem::default()
+        }
+    }
+}
+
+fn spotify_identity(uri: &str) -> Option<(&str, &str)> {
+    let (kind, id) = uri.strip_prefix("spotify:")?.split_once(':')?;
+    (id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some((kind, id))
 }
 
 impl MediaItem {
@@ -74,11 +112,25 @@ impl MediaItem {
             album: text(&value["album"], "name"),
             kind,
             duration_ms: value["duration_ms"].as_u64().unwrap_or(0),
+            album_link: MediaLink::new(&value["album"]["uri"], &value["album"]["name"], "album"),
+            artist_link: value["artists"].as_array().and_then(|artists| {
+                artists
+                    .iter()
+                    .find_map(|artist| MediaLink::new(&artist["uri"], &artist["name"], "artist"))
+            }),
+            cover_url: cover_url(&value["album"]["images"]).or_else(|| cover_url(&value["images"])),
         })
     }
 
     pub fn from_engine(value: &Value) -> Self {
         let d = &value["decorations"];
+        let link = |entity: &Value, kind| {
+            MediaLink::new(
+                &entity["uri"],
+                &entity["decorations"]["identity"]["name"],
+                kind,
+            )
+        };
         Self {
             uri: text(value, "uri"),
             title: text(&d["identity"], "name"),
@@ -96,15 +148,21 @@ impl MediaItem {
             album: text(&d["parent"]["entity"]["decorations"]["identity"], "name"),
             kind: text(value, "entity_type"),
             duration_ms: d["playback"]["duration_ms"].as_u64().unwrap_or(0),
+            album_link: link(&d["parent"]["entity"], "album"),
+            artist_link: d["creators"].as_array().and_then(|creators| {
+                creators
+                    .iter()
+                    .find_map(|creator| link(&creator["entity"], "artist"))
+            }),
+            cover_url: cover_url(&d["visual_identity"]["cover"]).or_else(|| {
+                cover_url(&d["parent"]["entity"]["decorations"]["visual_identity"]["cover"])
+            }),
         }
     }
 
     pub fn browse_url(&self) -> Option<String> {
-        let id = self.uri.rsplit(':').next()?;
-        if id.len() != 22 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return None;
-        }
-        match self.kind.as_str() {
+        let (kind, id) = spotify_identity(&self.uri)?;
+        match kind {
             "album" => Some(format!(
                 "https://api.spotify.com/v1/albums/{id}/tracks?limit=50"
             )),
@@ -117,6 +175,33 @@ impl MediaItem {
             _ => None,
         }
     }
+
+    pub fn share_url(&self) -> Option<String> {
+        let (kind, id) = spotify_identity(&self.uri)?;
+        matches!(kind, "track" | "episode" | "album" | "artist" | "playlist")
+            .then(|| format!("https://open.spotify.com/{kind}/{id}"))
+    }
+}
+
+fn cover_url(covers: &Value) -> Option<String> {
+    let covers = covers.as_array()?;
+    covers
+        .iter()
+        .filter_map(|cover| {
+            let url = cover["url"].as_str().filter(|url| !url.is_empty())?;
+            let weight = match cover["size"].as_str() {
+                Some("default") => 0,
+                Some("small") => 300,
+                Some("large") => 600,
+                Some("xlarge") => 1200,
+                _ => cover["width"]
+                    .as_u64()
+                    .map_or(300, |width| width.abs_diff(300)),
+            };
+            Some((weight, url))
+        })
+        .min_by_key(|(weight, _)| *weight)
+        .map(|(_, url)| url.to_owned())
 }
 
 pub struct Page {
