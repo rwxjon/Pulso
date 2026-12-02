@@ -31,6 +31,10 @@ Local FLAC playback uses PulseAudio or PipeWire-Pulse.
 - **Local files:** browse folders and play mono or stereo FLAC with its embedded tags.
 - **Keyboard and mouse:** arrows or Vim-style movement, scrolling, selection, and shortcuts.
 
+Pulso starts with [Gruvbox Dark](https://github.com/morhetz/gruvbox). In
+Settings (**6**), press **t** to switch between Gruvbox and Classic. Pulso
+remembers the selected theme.
+
 Network requests and audio events are processed outside the drawing loop. Pulso
 updates progress twice per second, or up to ten times per second while the
 playback bars are visible. Local FLAC bars show the signal level from decoded
@@ -90,6 +94,7 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 | `−` / `+` | Volume down / up |
 | `s` / `r` | Shuffle / cycle repeat mode |
 | `v` | Show or hide playback bars |
+| `t` in Settings | Switch between Gruvbox and Classic |
 | `a` | Add selected track to queue |
 | `Ctrl+L` | Connect or reconnect catalog account |
 | `Ctrl+O` | Open a folder in Local files, or a Spotify link in other views |
