@@ -1,0 +1,50 @@
+# Configuración de cargo-deny: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Las mismas plataformas que el CI (incluye las dependencias solo de Linux, como librespot).
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+# Las vulnerabilidades siempre fallan. "Unmaintained" solo falla en dependencias directas.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unlicense",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "CDLA-Permissive-2.0",
+  # Copyleft débil a nivel de fichero; compatible con distribuir binarios de un proyecto MIT.
+  "MPL-2.0",
+]
+
+# webpki (vía librespot-core → hyper-proxy2) no declara licencia en Cargo.toml.
+# Su LICENSE es ISC y los ficheros de third-party/chromium son BSD-3-Clause.
+[[licenses.clarify]]
+crate = "webpki"
+expression = "ISC AND BSD-3-Clause"
+license-files = [{ path = "LICENSE", hash = 0x56c26398 }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/librespot-org/librespot"]
