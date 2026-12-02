@@ -5,7 +5,7 @@ you and ask before installing anything; the manual steps below do the same by ha
 
 | Platform | Status | Spotify audio |
 | --- | --- | --- |
-| Linux x86_64 / arm64 | Tested | Soloist or librespot |
+| Linux x86_64 / arm64 | Tested | Soloist (librespot with `--features librespot`) |
 | macOS Apple Silicon | Preview, needs real-device verification | Soloist |
 | macOS Intel | Builds; no Soloist build from Spotify | Not available |
 | Windows x64 | Preview, needs real-device verification | Soloist |

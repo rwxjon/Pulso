@@ -51,6 +51,13 @@ jobs:
         run: cargo clippy --target ${{ matrix.target }} --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --target ${{ matrix.target }} --locked
+      # El motor librespot es opcional (solo Linux); se comprueba para que no se degrade.
+      - name: Lint with librespot
+        if: runner.os == 'Linux'
+        run: cargo clippy --target ${{ matrix.target }} --all-targets --locked --features librespot -- -D warnings
+      - name: Test with librespot
+        if: runner.os == 'Linux'
+        run: cargo test --target ${{ matrix.target }} --locked --features librespot
       - name: Build Spotify preview
         if: runner.os != 'Linux'
         run: cargo build --release --target ${{ matrix.target }} --locked
@@ -123,5 +130,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
+          # Revisa la compilación por defecto, la que instala el script. librespot es
+          # opcional y sus avisos de RustSec están documentados en docs/CONFIGURATION.md.
+          arguments: ""
           # El contenedor de la action instala esta versión; debe coincidir con rust-toolchain.toml.
           rust-version: "1.99.1"

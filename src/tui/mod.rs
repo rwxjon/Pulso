@@ -1740,7 +1740,7 @@ impl App {
                 self.pairing_error = Some(message);
             }
             player::Event::PairingFailure(_) => {}
-            #[cfg(target_os = "linux")]
+            #[cfg(librespot_engine)]
             player::Event::TrackFailure(message) => self.track_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();

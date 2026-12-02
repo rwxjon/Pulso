@@ -144,7 +144,8 @@ and how many days the Soloist build has left; Soloist builds expire after 90 day
 
 Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium; choose
 the device quality in Spotify. Pulso does not report the delivered stream
-quality. The optional librespot engine requests Spotify's 320 kbps lossy setting.
+quality. The optional librespot engine (Linux, built with `--features librespot`)
+requests Spotify's 320 kbps lossy setting.
 Local audio is decoded at its source sample rate and sent as 32-bit integer PCM.
 
 ## Development
