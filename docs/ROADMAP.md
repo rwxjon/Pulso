@@ -93,6 +93,9 @@ integration is not a supported player.
 
 ## M4 — Distribution
 
+- [x] Isolate Linux audio dependencies and add Spotify preview builds for Apple Silicon macOS and Windows x64.
+- [ ] Verify catalog sign-in, pairing, playback, and shutdown with real devices on macOS and Windows.
+- [ ] Add local file output and native desktop media controls on macOS and Windows.
 - [ ] Reproducible Linux release archives and checksums.
 - [ ] Simple updates for the native player.
 - [ ] Installation packages, shell completions, and manual page.

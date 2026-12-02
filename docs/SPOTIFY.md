@@ -45,9 +45,10 @@ write access to your library.
 
 ## Pair Soloist and play
 
-1. Install [Spotify Soloist](https://developer.spotify.com/documentation/soloist)
+1. Install [Spotify Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
    1.4 or later and open Pulso. Pulso launches the installed executable when
-   using Spotify and closes it on exit.
+   using Spotify and closes it on exit. On the Windows preview, the executable is
+   named `soloist.exe`.
 2. If you have not saved the Soloist API key, open **Settings (6)** and press
    **Shift+K**. The input is masked. Pulso also reuses a key saved with
    `pulso spotify setup`.
@@ -71,7 +72,7 @@ Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium. Choose
 the streaming quality for the device in Spotify's settings. Pulso does not
 display the delivered stream format.
 
-## Optional librespot engine
+## Optional librespot engine on Linux
 
 Launch with `pulso --spotify-engine librespot` to use the embedded engine.
 Select a track and approve playback in the browser. The playback callback
@@ -98,7 +99,7 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
 | Spotify did not return the audio key in time | Check the network connection and retry the track. |
 | Spotify did not offer a supported audio format | Try another Spotify track. |
-| Playback starts silently | Check the default sound output and the PulseAudio or PipeWire-Pulse session. |
+| Playback starts silently | Check the default sound output. On Linux, also check the PulseAudio or PipeWire-Pulse session. |
 | Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for librespot audio. |
 | Playlist 403 | Spotify limits contents to playlists you own or collaborate on. If the playlist is yours, reconnect the catalog with Ctrl+L using the account that owns it. |
 

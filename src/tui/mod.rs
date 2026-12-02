@@ -1,4 +1,5 @@
 mod cover;
+#[cfg(target_os = "linux")]
 mod media;
 mod preferences;
 mod theme;
@@ -9,7 +10,6 @@ use view::draw;
 use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -32,19 +32,20 @@ use serde_json::{Value, json};
 use crate::{
     catalog::{self, AuthFlow, BrowserSignIn, Catalog, MediaItem, Page},
     cli::SpotifyEngine,
-    config::Config,
+    config::{Config, home_dir},
     local,
     player::{self, Player},
 };
 
 const LOCAL_NAV: usize = 6;
-const NAV: [&str; 7] = [
+const NAV: &[&str] = &[
     "Search",
     "Liked songs",
     "Playlists",
     "Queue",
     "Recently played",
     "Settings",
+    #[cfg(target_os = "linux")]
     "Local files",
 ];
 const TYPES: [(&str, &str); 4] = [
@@ -153,13 +154,19 @@ fn open_browser(url: &str) -> Receiver<bool> {
     let url = url.to_owned();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let opened = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let opened = {
+            use std::process::{Command, Stdio};
+            Command::new("xdg-open")
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        let opened = open::that_detached(url).is_ok();
         let _ = tx.send(opened);
     });
     rx
@@ -581,6 +588,7 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn media_action(&mut self, action: media::Action) {
         let ready = self.transport_ready(Transport::TogglePlay);
         let has_item = !self.playback.item.uri.is_empty();
@@ -620,6 +628,7 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn media_snapshot(&self) -> media::Snapshot {
         media::Snapshot {
             item: self.playback.item.clone(),
@@ -655,6 +664,10 @@ impl App {
         });
     }
     fn navigate(&mut self, nav: usize) {
+        let Some(title) = NAV.get(nav) else {
+            self.notice("Local file playback is available on Linux.", false);
+            return;
+        };
         self.nav = nav;
         self.nav_cursor = nav;
         self.sidebar_focus = false;
@@ -663,7 +676,7 @@ impl App {
         self.request_id += 1;
         self.loading = false;
         self.content = Content {
-            title: NAV[nav].into(),
+            title: (*title).into(),
             ..Content::default()
         };
         match nav {
@@ -733,8 +746,11 @@ impl App {
         self.queue.clear();
         let _ = self.player.tx.send(player::Request::PlayLocal {
             id: self.local_id,
+            #[cfg(target_os = "linux")]
             path,
+            #[cfg(target_os = "linux")]
             volume: self.local_volume,
+            #[cfg(target_os = "linux")]
             show_waveform: self.show_waveform,
         });
     }
@@ -1197,10 +1213,7 @@ impl App {
                             let path = input
                                 .text
                                 .strip_prefix("~/")
-                                .and_then(|path| {
-                                    std::env::var_os("HOME")
-                                        .map(|home| PathBuf::from(home).join(path))
-                                })
+                                .and_then(|path| home_dir().map(|home| home.join(path)))
                                 .unwrap_or_else(|| PathBuf::from(input.text));
                             self.read_folder(self.local_folder.join(path), true);
                         }
@@ -1304,6 +1317,7 @@ impl App {
                 self.show_waveform = !self.show_waveform;
                 self.save_preference(preferences::Change::Waveform(self.show_waveform));
                 self.waveform = [0; local::WAVEFORM_BARS];
+                #[cfg(target_os = "linux")]
                 if self.local_active {
                     let _ = self
                         .player
@@ -1523,6 +1537,7 @@ impl App {
         match event {
             player::Event::Local { id, update } if self.local_active && id == self.local_id => {
                 match update {
+                    #[cfg(target_os = "linux")]
                     local::Update::State {
                         track,
                         playing,
@@ -1544,7 +1559,9 @@ impl App {
                         self.playback.received = Instant::now();
                         self.playback.volume = volume;
                     }
+                    #[cfg(target_os = "linux")]
                     local::Update::Waveform(bars) if self.show_waveform => self.waveform = bars,
+                    #[cfg(target_os = "linux")]
                     local::Update::Waveform(_) => {}
                     local::Update::Error(message) => {
                         self.playback.playing = false;
@@ -1648,6 +1665,7 @@ impl App {
                 self.pairing_error = Some(message);
             }
             player::Event::PairingFailure(_) => {}
+            #[cfg(target_os = "linux")]
             player::Event::TrackFailure(message) => self.track_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();
@@ -1677,8 +1695,7 @@ impl Drop for TerminalGuard {
 }
 
 fn default_music_folder() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    home_dir()
         .map(|home| {
             let music = home.join("Music");
             if music.is_dir() { music } else { home }
@@ -1735,6 +1752,7 @@ pub fn run(
     }
     let mut dirty = true;
     let mut last_draw = Instant::now();
+    #[cfg(target_os = "linux")]
     let media = media::Controller::spawn();
     let mut artwork = None;
     loop {
@@ -1747,6 +1765,7 @@ pub fn run(
             app.catalog_event(event);
             dirty = true;
         }
+        #[cfg(target_os = "linux")]
         if let Some(media) = &media {
             for action in media.actions.try_iter() {
                 app.media_action(action);
@@ -2033,6 +2052,7 @@ mod tests {
         assert!(app.content.collection.is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn local_file_selection_works_without_a_spotify_account() {
         let mut app = test_app();

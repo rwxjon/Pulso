@@ -13,12 +13,18 @@ cargo install --path . --locked
 pulso
 ```
 
-Linux is the initial target. Install the PulseAudio development package to build
+Linux is the tested desktop target. Install the PulseAudio development package to build
 Pulso (`pulseaudio-libs-devel` on Fedora or `libpulse-dev` on Debian/Ubuntu).
 Spotify playback uses Premium and defaults to
-[Spotify Soloist](https://developer.spotify.com/documentation/soloist). Install
-Soloist 1.4 or later separately. Pulso starts and stops it when needed.
-Local playback uses PulseAudio or PipeWire-Pulse.
+[Spotify Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates).
+Install Soloist 1.4 or later separately. Pulso starts and stops it when needed.
+
+The Spotify preview also targets Apple Silicon macOS and x64 Windows. Build on
+macOS with the Rust toolchain and Xcode Command Line Tools, or on Windows with
+Rust's MSVC toolchain and the Visual Studio C++ Build Tools. Put `soloist` or
+`soloist.exe` on your `PATH`, or point `PULSO_SOLOIST_BIN` at the executable.
+Real-account pairing and playback on macOS and Windows still need verification.
+Local playback, the embedded librespot engine, and system media keys are Linux features.
 
 ## Inside Pulso
 
@@ -133,14 +139,19 @@ when available. System mixing, volume, and audio hardware determine the final ou
 
 ## Configuration and development
 
-State defaults to `$XDG_DATA_HOME/pulso/spotify` or `~/.local/share/pulso/spotify`.
-Terminal preferences are kept in `preferences.json` in that directory.
-The audio cache defaults to `$XDG_CACHE_HOME/pulso/spotify` or
-`~/.cache/pulso/spotify`, bounded to 256 MiB. Set `PULSO_SOLOIST_BIN`,
+Terminal preferences are kept in `preferences.json` in the state directory.
+
+| Platform | State | Audio cache |
+| --- | --- | --- |
+| Linux | `$XDG_DATA_HOME/pulso/spotify` or `~/.local/share/pulso/spotify` | `$XDG_CACHE_HOME/pulso/spotify` or `~/.cache/pulso/spotify` |
+| macOS | `~/Library/Application Support/Pulso/spotify` | `~/Library/Caches/Pulso/spotify` |
+| Windows | `%LOCALAPPDATA%\Pulso\data\spotify` | `%LOCALAPPDATA%\Pulso\cache\spotify` |
+
+Pulso limits the audio cache to 256 MiB by default. Set `PULSO_SOLOIST_BIN`,
 `PULSO_DATA_DIR`, `PULSO_CACHE_DIR`, or `PULSO_SPOTIFY_CLIENT_ID` to override defaults.
 `.env` files are not automatically loaded.
 
-Set `PULSO_SPOTIFY_ENGINE=librespot` to change the default audio engine.
+On Linux, set `PULSO_SPOTIFY_ENGINE=librespot` to change the audio engine.
 `pulso ui` explicitly opens the same default player. Soloist shell utilities
 such as `pulso now --json` and `pulso play` are also available.
 

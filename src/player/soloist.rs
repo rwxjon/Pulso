@@ -2,9 +2,11 @@ use std::{
     fs,
     io::{self, Read},
     net::{IpAddr, SocketAddr, TcpStream},
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    process::{Child, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -57,20 +59,43 @@ impl Handle {
 
 struct Engine(Child);
 
+fn managed_child(command: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    command.spawn()
+}
+
+fn request_exit(child: &Child) -> bool {
+    // Signal only the process or group created by Pulso.
+    #[cfg(unix)]
+    {
+        // SAFETY: this PID comes from the live child just checked by the caller.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+        // SAFETY: the managed child was spawned in a separate console process group.
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) != 0 }
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         if self.0.try_wait().ok().flatten().is_some() {
             return;
         }
-        // This is the live child owned by Pulso, never a PID read from disk.
-        unsafe {
-            libc::kill(self.0.id() as i32, libc::SIGTERM);
-        }
-        for _ in 0..10 {
-            if self.0.try_wait().ok().flatten().is_some() {
-                return;
+        if request_exit(&self.0) {
+            for _ in 0..10 {
+                if self.0.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
             }
-            thread::sleep(Duration::from_millis(50));
         }
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -111,23 +136,29 @@ impl PairingFailure {
 }
 
 struct PairingDiagnostics {
-    stream: UnixStream,
-    line: Vec<u8>,
-    truncated: bool,
+    pending: Arc<Mutex<Option<PairingFailure>>>,
     reported: Option<PairingFailure>,
 }
 
 impl PairingDiagnostics {
     fn capture() -> io::Result<(Self, Stdio, Stdio)> {
-        let (reader, writer) = UnixStream::pair()?;
-        reader.set_nonblocking(true)?;
-        let stderr = Stdio::from(OwnedFd::from(writer.try_clone()?));
-        let stdout = Stdio::from(OwnedFd::from(writer));
+        let (reader, writer) = io::pipe()?;
+        let stderr = Stdio::from(writer.try_clone()?);
+        let stdout = Stdio::from(writer);
+        let pending = Arc::new(Mutex::new(None));
+        let received = Arc::clone(&pending);
+        thread::Builder::new()
+            .name("pulso-soloist-output".into())
+            .spawn(move || {
+                read_pairing_failures(reader, |issue| {
+                    if let Ok(mut pending) = received.lock() {
+                        *pending = (*pending).max(Some(issue));
+                    }
+                });
+            })?;
         Ok((
             Self {
-                stream: reader,
-                line: Vec::new(),
-                truncated: false,
+                pending,
                 reported: None,
             },
             stdout,
@@ -136,40 +167,43 @@ impl PairingDiagnostics {
     }
 
     fn poll(&mut self, logged_in: bool, events: &async_mpsc::UnboundedSender<Event>) {
+        let issue = self.pending.lock().ok().and_then(|mut issue| issue.take());
         if logged_in {
             self.reported = None;
-        }
-        let mut buffer = [0; 4096];
-        let mut issue = None;
-        // Bound each drain to keep playback responsive even if a child logs heavily.
-        for _ in 0..4 {
-            let Ok(size) = self.stream.read(&mut buffer) else {
-                break;
-            };
-            if size == 0 {
-                break;
-            }
-            for chunk in buffer[..size].split_inclusive(|byte| *byte == b'\n') {
-                if self.line.len() + chunk.len() > buffer.len() {
-                    self.truncated = true;
-                }
-                if !self.truncated {
-                    self.line.extend_from_slice(chunk);
-                }
-                if chunk.ends_with(b"\n") {
-                    if !self.truncated && !logged_in {
-                        issue = issue.max(PairingFailure::from_line(&self.line));
-                    }
-                    self.line.clear();
-                    self.truncated = false;
-                }
-            }
+            return;
         }
         if let Some(issue) = issue
             && self.reported.is_none_or(|previous| issue > previous)
         {
             self.reported = Some(issue);
             let _ = events.send(Event::PairingFailure(issue.message()));
+        }
+    }
+}
+
+fn read_pairing_failures(mut stream: impl Read, mut report: impl FnMut(PairingFailure)) {
+    let mut buffer = [0; 4096];
+    let mut line = Vec::new();
+    let mut truncated = false;
+    loop {
+        let size = match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(size) => size,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for chunk in buffer[..size].split_inclusive(|byte| *byte == b'\n') {
+            truncated |= line.len() + chunk.len() > buffer.len();
+            if !truncated {
+                line.extend_from_slice(chunk);
+            }
+            if chunk.ends_with(b"\n") {
+                if !truncated && let Some(issue) = PairingFailure::from_line(&line) {
+                    report(issue);
+                }
+                line.clear();
+                truncated = false;
+            }
         }
     }
 }
@@ -187,13 +221,14 @@ fn run(
     let (mut diagnostics, stdout, stderr) =
         PairingDiagnostics::capture().context("Could not read Soloist diagnostics")?;
     let mut child = Engine(
-        provider
-            .engine_command(DEVICE_NAME, None, 256, false)?
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .context("Could not start Spotify Soloist. Install Soloist 1.4+ or check its path")?,
+        managed_child(
+            provider
+                .engine_command(DEVICE_NAME, None, 256, false)?
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .stderr(stderr),
+        )
+        .context("Could not start Spotify Soloist. Install Soloist 1.4+ or check its path")?,
     );
     let deadline = Instant::now() + CONNECT_TIMEOUT;
 
@@ -379,43 +414,78 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::net::TcpListener;
 
     #[test]
+    fn managed_child_uses_an_anonymous_pipe_for_both_logs() {
+        let (mut diagnostics, stdout, stderr) = PairingDiagnostics::capture().unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut command = Command::new(executable);
+        command
+            .args([
+                "--exact",
+                "player::soloist::tests::pairing_diagnostics_child",
+                "--nocapture",
+            ])
+            .env("PULSO_TEST_PAIRING_CHILD", "1")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr);
+        let mut child = Engine(managed_child(&mut command).unwrap());
+        drop(command);
+        assert!(child.0.wait().unwrap().success());
+
+        let (events, mut rx) = async_mpsc::unbounded_channel();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            diagnostics.poll(false, &events);
+            if matches!(rx.try_recv(),
+                Ok(Event::PairingFailure(message)) if message == PairingFailure::AccessDenied.message()
+            ) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "managed child diagnostics were not received"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn pairing_diagnostics_child() {
+        if std::env::var_os("PULSO_TEST_PAIRING_CHILD").is_some() {
+            println!("synthetic private output");
+            eprintln!("Auth code grant failed, error: session_access_denied");
+        }
+    }
+
+    #[test]
     fn pairing_diagnostics_report_the_primary_failure_once() {
-        let (reader, mut writer) = UnixStream::pair().unwrap();
-        reader.set_nonblocking(true).unwrap();
         let mut diagnostics = PairingDiagnostics {
-            stream: reader,
-            line: Vec::new(),
-            truncated: false,
+            pending: Arc::new(Mutex::new(None)),
             reported: None,
         };
         let (events, mut rx) = async_mpsc::unbounded_channel();
-
-        writer
-            .write_all(b"private account details\nAuth code grant failed, error: session_ac")
-            .unwrap();
-        diagnostics.poll(false, &events);
-        assert!(rx.try_recv().is_err());
-        writer
-            .write_all(b"cess_denied\nlogin failed: make sure the API key is valid\n")
-            .unwrap();
+        let classify = |data, diagnostics: &PairingDiagnostics| {
+            read_pairing_failures(data, |issue| {
+                let mut pending = diagnostics.pending.lock().unwrap();
+                *pending = (*pending).max(Some(issue));
+            });
+        };
+        let output = (&b"private account details\nAuth code grant failed, error: session_ac"[..])
+            .chain(&b"cess_denied\nlogin failed: make sure the API key is valid\n"[..]);
+        classify(output, &diagnostics);
         diagnostics.poll(false, &events);
         assert!(matches!(rx.try_recv(),
             Ok(Event::PairingFailure(message)) if message == PairingFailure::AccessDenied.message()
         ));
         assert!(rx.try_recv().is_err());
 
-        writer
-            .write_all(b"Auth code grant failed, error: session_auth_info_not_found\n")
-            .unwrap();
+        *diagnostics.pending.lock().unwrap() = Some(PairingFailure::LoginFailed);
         diagnostics.poll(false, &events);
         assert!(rx.try_recv().is_err());
-        writer
-            .write_all(b"Auth code grant failed, error: session_access_denied\n")
-            .unwrap();
+        *diagnostics.pending.lock().unwrap() = Some(PairingFailure::AccessDenied);
         diagnostics.poll(true, &events);
         assert!(rx.try_recv().is_err());
     }
