@@ -29,6 +29,10 @@ use tokio::{sync::mpsc as async_mpsc, task::JoinHandle};
 
 use crate::catalog::{MediaItem, clean};
 
+pub const WAVEFORM_BARS: usize = 16;
+pub const WAVEFORM_MAX: u8 = 24;
+pub type Waveform = [u8; WAVEFORM_BARS];
+
 pub struct Entry {
     pub path: PathBuf,
     pub directory: bool,
@@ -95,6 +99,7 @@ pub enum Update {
         position_ms: u64,
         volume: u64,
     },
+    Waveform(Waveform),
     Error(String),
 }
 
@@ -103,6 +108,7 @@ pub enum Control {
     Pause,
     Seek(u64),
     Volume(u64),
+    ShowWaveform(bool),
     Stop,
 }
 
@@ -113,13 +119,13 @@ pub struct Handle {
 }
 
 impl Handle {
-    pub fn start(path: PathBuf, volume: u64) -> Self {
+    pub fn start(path: PathBuf, volume: u64, show_waveform: bool) -> Self {
         let (tx, requests) = mpsc::channel();
         let (updates, rx) = async_mpsc::unbounded_channel();
         let task = tokio::task::spawn_blocking(move || {
             let result = (|| {
                 let mut playback = Playback::open(&path, volume)?;
-                playback.run(&requests, &updates)
+                playback.run(&requests, &updates, show_waveform)
             })();
             if let Err(error) = result {
                 let _ = updates.send(Update::Error(format!("{error:#}")));
@@ -386,9 +392,11 @@ impl Playback {
         &mut self,
         requests: &mpsc::Receiver<Control>,
         events: &async_mpsc::UnboundedSender<Update>,
+        mut show_waveform: bool,
     ) -> Result<()> {
         self.emit(events);
         let mut last_update = Instant::now();
+        let mut last_waveform = last_update;
         loop {
             let request = if self.playing {
                 requests.try_recv()
@@ -399,6 +407,7 @@ impl Playback {
             };
             match request {
                 Ok(Control::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                Ok(Control::ShowWaveform(show)) => show_waveform = show,
                 Ok(control) => {
                     match control {
                         Control::Play => {
@@ -435,6 +444,10 @@ impl Playback {
                         self.output
                             .write(&self.pcm)
                             .context("Could not write to the audio output")?;
+                        if show_waveform && last_waveform.elapsed() >= Duration::from_millis(100) {
+                            let _ = events.send(Update::Waveform(waveform(&self.pcm)));
+                            last_waveform = Instant::now();
+                        }
                         if last_update.elapsed() >= Duration::from_millis(300) {
                             self.emit(events);
                             last_update = Instant::now();
@@ -453,6 +466,22 @@ impl Playback {
     }
 }
 
+fn waveform(pcm: &[u8]) -> Waveform {
+    let sample_count = pcm.len() / 4;
+    std::array::from_fn(|bar| {
+        let start = 4 * (bar * sample_count / WAVEFORM_BARS);
+        let end = 4 * ((bar + 1) * sample_count / WAVEFORM_BARS);
+        let peak = pcm[start..end]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| i32::from_le_bytes(*bytes).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        ((peak as f32 / 2_147_483_648.0).sqrt() * f32::from(WAVEFORM_MAX)).round() as u8
+    })
+}
+
 fn millis(frames: u64, rate: u32) -> u64 {
     frames.saturating_mul(1000) / u64::from(rate)
 }
@@ -460,6 +489,18 @@ fn millis(frames: u64, rate: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_preserves_silence_and_both_signed_peaks() {
+        let mut samples = [0_i32; WAVEFORM_BARS];
+        samples[2] = i32::MIN;
+        samples[9] = i32::MAX;
+        let pcm: Vec<_> = samples.into_iter().flat_map(i32::to_le_bytes).collect();
+        let mut expected = [0; WAVEFORM_BARS];
+        expected[2] = WAVEFORM_MAX;
+        expected[9] = WAVEFORM_MAX;
+        assert_eq!(waveform(&pcm), expected);
+    }
 
     #[test]
     fn decodes_twenty_four_bit_samples_and_seeks_without_output() {

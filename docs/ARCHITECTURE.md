@@ -105,6 +105,13 @@ browser authorization, reference entry, and help. Typing `q` in
 an input does not quit. Paste is bracketed and control characters are removed.
 Unicode text is not split with byte indices.
 
+The now-playing panel keeps the seek bar and transport on separate rows.
+Optional playback bars appear beside the track information. The local FLAC
+worker reports peaks from its decoded output samples at most ten times per
+second when enabled. Spotify uses an animation driven by the playback position.
+The animation stops when playback pauses. Pressing `v` hides the bars and
+disables peak calculation for local FLAC.
+
 Raw mode, alternate screen, cursor, bracketed paste, and mouse capture are
 restored by an RAII guard on return or unwinding. Small terminal sizes render a
 resize message instead of constructing invalid rectangles.
