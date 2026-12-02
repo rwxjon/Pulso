@@ -13,14 +13,10 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = ProviderId::Spotify)]
     pub provider: ProviderId,
 
-    /// Path to the separately installed Spotify Soloist executable.
-    #[arg(
-        long,
-        global = true,
-        env = "PULSO_SOLOIST_BIN",
-        default_value = if cfg!(windows) { "soloist.exe" } else { "soloist" }
-    )]
-    pub soloist_bin: PathBuf,
+    /// Path to the Spotify Soloist executable (default: the copy installed by
+    /// scripts/install, then soloist on PATH; see `pulso paths`).
+    #[arg(long, global = true, env = "PULSO_SOLOIST_BIN")]
+    pub soloist_bin: Option<PathBuf>,
 
     /// Spotify audio engine used by the terminal player.
     #[arg(
@@ -73,6 +69,8 @@ pub enum Command {
     Doctor,
     /// List implemented providers and their capabilities.
     Providers,
+    /// Print the folders and the Soloist executable Pulso uses, as key=value lines.
+    Paths,
     /// Show Spotify daemon and connection status (no login needed).
     Status,
     /// Show the current track and playback state.
