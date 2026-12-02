@@ -126,10 +126,10 @@ impl PairingFailure {
     fn message(self) -> &'static str {
         match self {
             Self::LoginFailed => {
-                "Spotify pairing failed. Retry with e or update the Soloist key with Shift+K in Settings (6)."
+                "Spotify pairing failed. Retry with e or update the Soloist key with Shift+K in Services."
             }
             Self::AccessDenied => {
-                "Spotify refused pairing (session_access_denied). Try a fresh Soloist key with Shift+K in Settings (6)."
+                "Spotify refused pairing (session_access_denied). Try a fresh Soloist key with Shift+K in Services."
             }
         }
     }
@@ -215,7 +215,7 @@ fn run(
 ) -> Result<()> {
     ensure!(
         config.data_dir.join("credentials/api_key").is_file(),
-        "Soloist needs an API key. Open Settings (6) and press Shift+K.",
+        "Soloist needs an API key. Open Services and press Shift+K.",
     );
     let provider = SpotifyProvider { config };
     let (mut diagnostics, stdout, stderr) =
@@ -236,11 +236,11 @@ fn run(
         if let Some(status) = child.0.try_wait()? {
             if status.code() == Some(10) {
                 bail!(
-                    "This Soloist build expired. Install a current build and retry from Settings (6)."
+                    "This Soloist build expired. Run scripts/install with --update-soloist, then press e in Services."
                 );
             }
             bail!(
-                "Soloist exited ({status}). Close any other Pulso/Soloist instance and check its API key in Settings (6)."
+                "Soloist exited ({status}). Close any other Pulso/Soloist instance and check its API key in Services."
             );
         }
         if let Ok(socket) = connect(&provider.config, child.0.id()) {
@@ -248,7 +248,7 @@ fn run(
         }
         ensure!(
             Instant::now() < deadline,
-            "Soloist did not open its local control connection. Retry with e in Settings (6)."
+            "Soloist did not open its local control connection. Retry with e in Services."
         );
         match requests.recv_timeout(Duration::from_millis(100)) {
             Ok(Request::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -345,7 +345,7 @@ fn serve(
         let message = match ws.read() {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(_)) => {
-                bail!("Soloist closed its local connection. Retry with e in Settings (6).")
+                bail!("Soloist closed its local connection. Retry with e in Services.")
             }
             Ok(_) => continue,
             Err(tungstenite::Error::Io(error))
@@ -359,8 +359,7 @@ fn serve(
                 continue;
             }
             Err(error) => {
-                return Err(error)
-                    .context("Soloist audio disconnected. Retry with e in Settings (6)");
+                return Err(error).context("Soloist audio disconnected. Retry with e in Services");
             }
         };
         let Ok(value) = serde_json::from_str::<Value>(&message) else {

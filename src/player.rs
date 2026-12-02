@@ -198,7 +198,7 @@ async fn worker(
                             let _ = events.send(Event::Error(error.to_string()));
                         }
                     } else if input["command"] != "get_queue" {
-                        let _ = events.send(Event::Notice("Audio is offline. Open Settings (6) to connect.".into()));
+                        let _ = events.send(Event::Notice("Audio is offline. Open Services to connect.".into()));
                     }
                 }
             },
@@ -321,7 +321,7 @@ async fn worker(
                     if let Some(player) = &soloist {
                         player.command(input);
                     } else if input["command"] != "get_queue" {
-                        let _ = events.send(Event::Notice("Audio is offline. Open Settings (6) to connect.".into()));
+                        let _ = events.send(Event::Notice("Audio is offline. Open Services to connect.".into()));
                     }
                 }
                 Some(Request::PlayLocal { id }) => {
