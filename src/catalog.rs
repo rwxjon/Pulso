@@ -190,13 +190,13 @@ fn cover_url(covers: &Value) -> Option<String> {
         .filter_map(|cover| {
             let url = cover["url"].as_str().filter(|url| !url.is_empty())?;
             let weight = match cover["size"].as_str() {
-                Some("default") => 0,
-                Some("small") => 300,
-                Some("large") => 600,
-                Some("xlarge") => 1200,
+                Some("large") => 0,
+                Some("xlarge") => 250,
+                Some("default") => 340,
+                Some("small") => 580,
                 _ => cover["width"]
                     .as_u64()
-                    .map_or(300, |width| width.abs_diff(300)),
+                    .map_or(640, |width| width.abs_diff(640)),
             };
             Some((weight, url))
         })
@@ -596,7 +596,35 @@ fn epoch() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn cover_selection_prefers_large_images_and_accepts_small_only_covers() {
+        assert_eq!(
+            cover_url(&json!([
+                {"url": "small", "size": "small"},
+                {"url": "default", "size": "default"},
+                {"url": "large", "size": "large"},
+                {"url": "xlarge", "size": "xlarge"}
+            ]))
+            .as_deref(),
+            Some("large")
+        );
+        assert_eq!(
+            cover_url(&json!([
+                {"url": "small", "width": 64},
+                {"url": "medium", "width": 300},
+                {"url": "large", "width": 640}
+            ]))
+            .as_deref(),
+            Some("large")
+        );
+        assert_eq!(
+            cover_url(&json!([{"url": "small", "width": 64}])).as_deref(),
+            Some("small")
+        );
+    }
 
     #[test]
     fn approved_callback_exchanges_pkce_code_and_restores_session() {

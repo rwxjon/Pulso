@@ -432,7 +432,7 @@ struct App {
     playback: Playback,
     cover_image: Option<image::RgbImage>,
     cover_loading: bool,
-    cover_truecolor: bool,
+    cover_display: cover::Display,
     queue: Vec<MediaItem>,
     client_id: String,
     signed_in: bool,
@@ -491,7 +491,7 @@ impl App {
             playback: Playback::default(),
             cover_image: None,
             cover_loading: false,
-            cover_truecolor: false,
+            cover_display: cover::Display::default(),
             queue: Vec::new(),
             client_id,
             signed_in,
@@ -1717,7 +1717,7 @@ pub fn run(
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
-    app.cover_truecolor = cover::truecolor();
+    app.cover_display = cover::Display::from_terminal();
     app.streaming_authorized = streaming_authorized;
     app.theme = prefs.theme;
     app.show_waveform = prefs.show_waveform;
@@ -1756,12 +1756,15 @@ pub fn run(
             }
         }
         let url = app.playback.item.cover_url.as_deref();
-        if url.is_some() || artwork.is_some() {
-            dirty |= artwork.get_or_insert_with(cover::Loader::spawn).update(
+        if (url.is_some() || artwork.is_some())
+            && artwork.get_or_insert_with(cover::Loader::spawn).update(
                 url,
                 &mut app.cover_image,
                 &mut app.cover_loading,
-            );
+            )
+        {
+            app.cover_display.invalidate();
+            dirty = true;
         }
         if app
             .preference_writer
@@ -1788,6 +1791,7 @@ pub fn run(
             match event::read()? {
                 Event::Key(key) => {
                     if app.key(key) {
+                        app.cover_display.release();
                         break;
                     }
                     dirty = true;
@@ -1802,7 +1806,10 @@ pub fn run(
                     }
                     dirty = true;
                 }
-                Event::Resize(_, _) => dirty = true,
+                Event::Resize(_, _) => {
+                    app.cover_display.update_font();
+                    dirty = true;
+                }
                 Event::Mouse(mouse)
                     if app.modal.is_none() && !app.search_edit && !app.filter_edit =>
                 {
@@ -2174,15 +2181,21 @@ mod tests {
         app.playback.item.title = "Discovery".into();
         app.playback.item.uri = "spotify:track:0123456789abcdefghijAB".into();
         app.playback.item.cover_url = Some("https://i.scdn.co/image/example".into());
-        app.cover_image = Some(image::RgbImage::from_pixel(
-            32,
-            32,
-            image::Rgb([17, 29, 47]),
-        ));
+        app.cover_image = Some(image::RgbImage::from_fn(32, 32, |x, y| {
+            if (x + y) % 4 < 2 {
+                image::Rgb([17, 29, 47])
+            } else {
+                image::Rgb([217, 229, 247])
+            }
+        }));
         app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         let screen = screen_text(&mut app, 72, 22);
         assert!(screen.contains(" COVER ") && screen.contains("Discovery"));
-        assert!(screen.contains("▀▀▀") && screen.contains("Esc Close"));
+        assert!(
+            screen.contains([
+                '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟'
+            ]) && screen.contains("Esc Close")
+        );
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.modal.is_none());
     }

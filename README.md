@@ -110,6 +110,9 @@ See the [Spotify guide](docs/SPOTIFY.md) for requirements and troubleshooting.
 
 The playback strip also has clickable controls. Click the progress bar to
 seek directly. **Loop** cycles through off, collection, and single-track repeat.
+Album artwork uses native terminal graphics when running directly in a
+recognized terminal such as Kitty, Ghostty, WezTerm, or Foot. Other terminals
+use colored text cells. Press **c** for a larger view in either mode.
 While a filter is active, **PageDown** can load the next catalog page and apply
 the same filter to it. Copying a Spotify link from the actions menu requires
 terminal clipboard support (OSC 52).
