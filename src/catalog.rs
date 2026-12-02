@@ -288,7 +288,7 @@ impl BrowserSignIn {
 
     #[cfg(not(target_os = "linux"))]
     pub fn start_audio() -> Result<Self> {
-        anyhow::bail!("This build uses Soloist for Spotify audio. Open Settings (6) to connect.")
+        anyhow::bail!("This build uses Soloist for Spotify audio. Open Services to connect.")
     }
 
     fn from_flow(flow: AuthFlow) -> Result<Self> {

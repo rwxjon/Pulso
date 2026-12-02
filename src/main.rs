@@ -8,6 +8,7 @@ mod player;
 mod provider;
 mod providers;
 mod tui;
+mod updates;
 
 use std::process::ExitCode;
 

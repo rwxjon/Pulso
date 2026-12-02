@@ -2,6 +2,8 @@ mod cover;
 #[cfg(target_os = "linux")]
 mod media;
 mod preferences;
+#[cfg(test)]
+mod screenshots;
 mod theme;
 mod view;
 use theme::Theme;
@@ -35,19 +37,44 @@ use crate::{
     config::{Config, home_dir},
     local,
     player::{self, Player},
+    updates::{self, SoloistBuild},
 };
 
+// View IDs are stable indices into NAV; SIDEBAR decides their order and key numbers.
+const QUEUE_NAV: usize = 3;
+const SETTINGS_NAV: usize = 5;
 const LOCAL_NAV: usize = 6;
-const NAV: &[&str] = &[
+const SERVICES_NAV: usize = 7;
+const NAV: [&str; 8] = [
     "Search",
     "Liked songs",
     "Playlists",
     "Queue",
     "Recently played",
     "Settings",
-    #[cfg(target_os = "linux")]
     "Local files",
+    "Services",
 ];
+/// Library views first, then services and settings pinned to the bottom.
+const SIDEBAR: &[usize] = &[
+    0,
+    1,
+    2,
+    3,
+    4,
+    #[cfg(target_os = "linux")]
+    LOCAL_NAV,
+    SERVICES_NAV,
+    SETTINGS_NAV,
+];
+
+/// Number key that opens a view, as shown in the sidebar.
+fn nav_key(nav: usize) -> usize {
+    SIDEBAR
+        .iter()
+        .position(|&view| view == nav)
+        .map_or(0, |pos| pos + 1)
+}
 const TYPES: [(&str, &str); 4] = [
     ("Tracks", "track"),
     ("Albums", "album"),
@@ -455,6 +482,10 @@ struct App {
     local_id: u64,
     local_volume: u64,
     local_format: String,
+    /// Installed Soloist build and days until it expires, when known.
+    soloist_build: Option<SoloistBuild>,
+    /// A newer Pulso release tag, when the update check found one.
+    new_version: Option<String>,
     theme: Theme,
     show_waveform: bool,
     preference_writer: Option<preferences::Writer>,
@@ -468,7 +499,8 @@ struct App {
     player: Player,
     list_rect: Rect,
     sidebar_rect: Rect,
-    sidebar_stride: usize,
+    /// View shown on each sidebar row, as last drawn (None for spacing and rules).
+    sidebar_rows: Vec<Option<usize>>,
     sidebar_offset: usize,
     setup_button: Rect,
     transport_buttons: [Rect; TRANSPORT.len()],
@@ -514,6 +546,8 @@ impl App {
             local_id: 0,
             local_volume: 100,
             local_format: String::new(),
+            soloist_build: None,
+            new_version: None,
             theme: Theme::default(),
             show_waveform: true,
             preference_writer: None,
@@ -527,7 +561,7 @@ impl App {
             player,
             list_rect: Rect::default(),
             sidebar_rect: Rect::default(),
-            sidebar_stride: 1,
+            sidebar_rows: Vec::new(),
             sidebar_offset: 0,
             setup_button: Rect::default(),
             transport_buttons: [Rect::default(); TRANSPORT.len()],
@@ -554,6 +588,39 @@ impl App {
         self.playback = Playback::default();
         self.queue.clear();
     }
+    fn update_notice(&mut self, notice: updates::Notice) {
+        match notice {
+            updates::Notice::Soloist(build) => {
+                if build.days_left <= updates::SOLOIST_WARNING_DAYS {
+                    let when = if build.days_left > 0 {
+                        format!("expires in {} days", build.days_left)
+                    } else {
+                        "has expired".into()
+                    };
+                    self.notice(
+                        format!(
+                            "Soloist {} {when}. Update: {}",
+                            build.version,
+                            updates::soloist_update_command()
+                        ),
+                        build.days_left <= 0,
+                    );
+                }
+                self.soloist_build = Some(build);
+            }
+            updates::Notice::NewVersion(tag) => {
+                self.notice(
+                    format!(
+                        "Pulso {tag} is available. Update: {}",
+                        updates::update_command()
+                    ),
+                    false,
+                );
+                self.new_version = Some(tag);
+            }
+        }
+    }
+
     fn notice(&mut self, message: impl Into<String>, error: bool) {
         self.message = message.into();
         self.error = error;
@@ -664,7 +731,7 @@ impl App {
         });
     }
     fn navigate(&mut self, nav: usize) {
-        let Some(title) = NAV.get(nav) else {
+        let Some(title) = NAV.get(nav).filter(|_| SIDEBAR.contains(&nav)) else {
             self.notice("Local file playback is available on Linux.", false);
             return;
         };
@@ -947,7 +1014,10 @@ impl App {
         self.filter_edit = false;
         self.sidebar_focus = false;
         self.history.push((self.nav, old));
-        if matches!(self.nav, 3 | 5 | LOCAL_NAV) {
+        if matches!(
+            self.nav,
+            QUEUE_NAV | SETTINGS_NAV | LOCAL_NAV | SERVICES_NAV
+        ) {
             self.nav = 0;
             self.nav_cursor = 0;
         }
@@ -1054,7 +1124,7 @@ impl App {
             return;
         }
         if let Some(item) = self.selected() {
-            if self.nav == 3 && !force_play {
+            if self.nav == QUEUE_NAV && !force_play {
                 if self.content.source_index(self.content.selected) == Some(0) {
                     self.transport(Transport::Next);
                 } else {
@@ -1093,7 +1163,7 @@ impl App {
             self.nav = nav;
             self.nav_cursor = nav;
             self.content = content;
-            if nav == 3 {
+            if nav == QUEUE_NAV {
                 self.content.items = self.queue.clone();
                 self.content.refresh_filter();
             }
@@ -1103,10 +1173,11 @@ impl App {
     }
     fn move_selection(&mut self, delta: isize) {
         if self.sidebar_focus {
-            self.nav_cursor = self
-                .nav_cursor
-                .saturating_add_signed(delta)
-                .min(NAV.len() - 1);
+            let position = SIDEBAR
+                .iter()
+                .position(|&view| view == self.nav_cursor)
+                .unwrap_or(0);
+            self.nav_cursor = SIDEBAR[position.saturating_add_signed(delta).min(SIDEBAR.len() - 1)];
         } else {
             self.content.selected = self
                 .content
@@ -1309,7 +1380,7 @@ impl App {
             }
             KeyCode::Char('m') if !ctrl => self.open_actions(false),
             KeyCode::Char('M') if !ctrl => self.open_actions(true),
-            KeyCode::Char('t') if self.nav == 5 && !ctrl => {
+            KeyCode::Char('t') if self.nav == SETTINGS_NAV && !ctrl => {
                 self.theme = self.theme.next();
                 self.save_preference(preferences::Change::Theme(self.theme));
             }
@@ -1334,7 +1405,11 @@ impl App {
                 );
             }
             KeyCode::Tab | KeyCode::BackTab => self.sidebar_focus = !self.sidebar_focus,
-            KeyCode::Char(c @ '1'..='7') => self.navigate((c as u8 - b'1') as usize),
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(&view) = SIDEBAR.get(usize::from(c as u8 - b'1')) {
+                    self.navigate(view);
+                }
+            }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Home => self.content.selected = 0,
@@ -1386,7 +1461,7 @@ impl App {
                     % TYPES.len();
                 self.search();
             }
-            KeyCode::Char('e') if self.nav == 5 => {
+            KeyCode::Char('e') if self.nav == SERVICES_NAV => {
                 self.clear_audio_problem();
                 if self.spotify_engine == SpotifyEngine::Soloist {
                     self.use_spotify();
@@ -1402,13 +1477,13 @@ impl App {
                 }
             }
             KeyCode::Char('A')
-                if self.nav == 5 && self.spotify_engine == SpotifyEngine::Librespot =>
+                if self.nav == SERVICES_NAV && self.spotify_engine == SpotifyEngine::Librespot =>
             {
                 self.clear_audio_problem();
                 self.modal = Some(Modal::AudioSignIn);
             }
             KeyCode::Char('K')
-                if self.nav == 5 && self.spotify_engine == SpotifyEngine::Soloist =>
+                if self.nav == SERVICES_NAV && self.spotify_engine == SpotifyEngine::Soloist =>
             {
                 self.modal = Some(Modal::SoloistKey(Input::default()));
             }
@@ -1599,7 +1674,7 @@ impl App {
                         ..Playback::default()
                     };
                     self.queue.clear();
-                    if self.nav == 3 {
+                    if self.nav == QUEUE_NAV {
                         self.content.items.clear();
                         self.content.refresh_filter();
                     }
@@ -1639,7 +1714,7 @@ impl App {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    if self.nav == 3 {
+                    if self.nav == QUEUE_NAV {
                         self.content.items = self.queue.clone();
                         self.content.refresh_filter();
                     }
@@ -1671,7 +1746,7 @@ impl App {
                 self.playback = Playback::default();
                 self.pending_play = None;
                 self.queue.clear();
-                if self.nav == 3 {
+                if self.nav == QUEUE_NAV {
                     self.content.items.clear();
                     self.content.refresh_filter();
                 }
@@ -1722,6 +1797,7 @@ pub fn run(
     let signed_in = catalog.signed_in();
     let (catalog_tx, catalog_rx) = catalog_worker(catalog);
     let streaming_authorized = Player::has_credentials(&config);
+    let update_rx = updates::spawn(config.clone(), engine == SpotifyEngine::Soloist);
     let player = Player::spawn(config, engine, music_dir.is_none());
     enable_raw_mode()?;
     let _guard = TerminalGuard;
@@ -1763,6 +1839,10 @@ pub fn run(
         }
         while let Ok(event) = catalog_rx.try_recv() {
             app.catalog_event(event);
+            dirty = true;
+        }
+        while let Ok(notice) = update_rx.try_recv() {
+            app.update_notice(notice);
             dirty = true;
         }
         #[cfg(target_os = "linux")]
@@ -1855,8 +1935,7 @@ pub fn run(
                             } else if app.sidebar_rect.contains(point) {
                                 let row = usize::from(mouse.row - app.sidebar_rect.y)
                                     + app.sidebar_offset;
-                                let view = row / app.sidebar_stride;
-                                if view < NAV.len() && row.is_multiple_of(app.sidebar_stride) {
+                                if let Some(&Some(view)) = app.sidebar_rows.get(row) {
                                     app.navigate(view);
                                 }
                             } else if app.list_rect.contains(point) {
@@ -1932,14 +2011,17 @@ mod tests {
     #[test]
     fn gruvbox_is_default_and_settings_switch_the_palette() {
         let mut app = test_app();
-        app.navigate(5);
+        app.navigate(SETTINGS_NAV);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(72, 22)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         assert_eq!(
             terminal.backend().buffer().cell((0, 0)).unwrap().bg,
             Color::Rgb(40, 40, 40)
         );
-        assert!(screen_text(&mut app, 72, 22).contains("Theme · Gruvbox"));
+        assert!(
+            screen_text(&mut app, 72, 22)
+                .contains(&format!("Theme             {}", Theme::Gruvbox.name()))
+        );
 
         app.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -1947,7 +2029,10 @@ mod tests {
             terminal.backend().buffer().cell((0, 0)).unwrap().bg,
             Color::Rgb(12, 15, 23)
         );
-        assert!(screen_text(&mut app, 72, 22).contains("Theme · Classic"));
+        assert!(
+            screen_text(&mut app, 72, 22)
+                .contains(&format!("Theme             {}", Theme::Classic.name()))
+        );
 
         app.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
         assert_eq!(app.theme, Theme::Gruvbox);
@@ -2300,14 +2385,93 @@ mod tests {
     }
 
     #[test]
+    fn services_view_holds_account_and_audio_state() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.spotify_engine = SpotifyEngine::Soloist;
+        let key = char::from(b'0' + nav_key(SERVICES_NAV) as u8);
+        app.key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        assert_eq!(app.nav, SERVICES_NAV);
+        for (width, height) in [(72, 22), (120, 36)] {
+            let screen = screen_text(&mut app, width, height);
+            assert!(screen.contains("SERVICES"), "{screen}");
+            assert!(screen.contains("● Connected"), "{screen}");
+            assert!(!screen.contains("Catalog connected"), "{screen}");
+            assert!(!screen.contains("SOLOIST"), "{screen}");
+            assert!(screen.contains("Audio · Soloist"), "{screen}");
+        }
+        app.key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT));
+        assert!(matches!(app.modal, Some(Modal::SoloistKey(_))));
+    }
+
+    #[test]
+    fn services_show_update_and_soloist_expiry_notices() {
+        let mut app = test_app();
+        app.spotify_engine = SpotifyEngine::Soloist;
+        app.navigate(SERVICES_NAV);
+        app.update_notice(updates::Notice::Soloist(SoloistBuild {
+            version: "1.4.0.29".into(),
+            days_left: 85,
+        }));
+        let screen = screen_text(&mut app, 120, 36);
+        assert!(screen.contains("1.4.0.29 · expires in 85 days"), "{screen}");
+        assert!(!screen.contains("--update-soloist"), "{screen}");
+        assert!(
+            screen.contains(concat!("v", env!("CARGO_PKG_VERSION"))),
+            "{screen}"
+        );
+
+        app.update_notice(updates::Notice::Soloist(SoloistBuild {
+            version: "1.4.0.29".into(),
+            days_left: 3,
+        }));
+        app.update_notice(updates::Notice::NewVersion("v99.0.0".into()));
+        let screen = screen_text(&mut app, 120, 36);
+        assert!(screen.contains("expires in 3 days"), "{screen}");
+        assert!(
+            screen.contains(updates::soloist_update_command()),
+            "{screen}"
+        );
+        assert!(screen.contains("v99.0.0 available"), "{screen}");
+        assert!(app.message.contains("v99.0.0"));
+
+        app.update_notice(updates::Notice::Soloist(SoloistBuild {
+            version: "1.4.0.29".into(),
+            days_left: -1,
+        }));
+        assert!(app.error && app.message.contains("has expired"));
+    }
+
+    #[test]
+    fn sidebar_pins_services_and_settings_below_the_library() {
+        for height in [SIDEBAR.len(), 14, 30] {
+            let (rows, rule) = view::sidebar_rows_for_test(height);
+            let views: Vec<_> = rows.iter().flatten().copied().collect();
+            assert_eq!(views, SIDEBAR);
+            if height > SIDEBAR.len() {
+                assert_eq!(rows[rule], None);
+                assert_eq!(rows.get(rule + 1), Some(&Some(SERVICES_NAV)));
+            }
+            if height >= 14 {
+                assert_eq!(rows.len(), height, "fills the panel");
+            }
+        }
+        let mut app = test_app();
+        app.sidebar_focus = true;
+        app.nav_cursor = SIDEBAR[SIDEBAR.len() - 2];
+        app.move_selection(1);
+        assert_eq!(app.nav_cursor, SETTINGS_NAV);
+        app.move_selection(1);
+        assert_eq!(app.nav_cursor, SETTINGS_NAV);
+    }
+
+    #[test]
     fn help_shows_the_package_version_below_shortcuts() {
         let mut app = test_app();
         app.key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         for (width, height) in [(72, 22), (100, 30)] {
             let screen = screen_text(&mut app, width, height);
-            let close = screen
-                .find("Esc  Close / cancel")
-                .expect("visible shortcuts");
+            let close = screen.find("Close / cancel").expect("visible shortcuts");
             let version = screen
                 .find(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
                 .expect("visible version footer");

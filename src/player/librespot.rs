@@ -57,7 +57,7 @@ impl NativePlayer {
         let credentials = token
             .map(Credentials::with_access_token)
             .or_else(|| cache.credentials())
-            .context("Authorize Spotify audio in Settings (6), then press e")?;
+            .context("Authorize Spotify audio in Services, then press e")?;
         let session = Session::new(SessionConfig::default(), Some(cache));
         let mixer = std::sync::Arc::new(SoftMixer::open(MixerConfig::default())?);
         let backend = audio_backend::find(Some("pulseaudio".into()))

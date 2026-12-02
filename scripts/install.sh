@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instalador de Pulso para macOS y Linux. Se ejecuta desde el repo clonado:
-#   ./scripts/install.sh [--yes] [--dry-run] [--no-soloist] [--update-soloist] [--uninstall]
+#   ./scripts/install.sh [--yes] [--dry-run] [--no-soloist] [--update] [--update-soloist] [--uninstall]
 # Pregunta antes de instalar cada requisito. Compatible con el bash 3.2 de macOS.
 set -euo pipefail
 
@@ -13,6 +13,8 @@ ASSUME_YES=0
 DRY_RUN=0
 WITH_SOLOIST=1
 MODE="install"
+# Lo activa el propio script al relanzarse tras --update.
+AFTER_UPDATE=0
 TMP_DIR=""
 REPO_ROOT=""
 CARGO_BIN=""
@@ -45,6 +47,7 @@ Options:
   -y, --yes           Answer yes to every prompt (non-interactive)
   -n, --dry-run       Show what would be done without changing anything
       --no-soloist    Do not download Spotify Soloist
+      --update        Pull the latest Pulso, rebuild it, and refresh Soloist if it expires soon
       --update-soloist
                       Only download the current Soloist build (builds expire after 90 days)
       --uninstall     Remove Pulso and the Soloist copy installed by this script
@@ -249,8 +252,26 @@ check_managed_dir() {
   esac
 }
 
+# Tras --update solo se descarga Soloist si falta o caduca en menos de 14 días.
+soloist_is_current() {
+  local days
+  [ "$AFTER_UPDATE" -eq 1 ] || return 1
+  days="$(pulso_path soloist_days_left || true)"
+  case "$days" in
+    '' | *[!0-9-]*) return 1 ;;
+  esac
+  if [ "$days" -gt 14 ]; then
+    ok "Soloist is current ($days days until it expires)"
+    return 0
+  fi
+  return 1
+}
+
 install_soloist() {
   if [ "$WITH_SOLOIST" -eq 0 ] || [ -z "$SOLOIST_ASSET" ]; then
+    return
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && soloist_is_current; then
     return
   fi
   local dir url archive extracted exe
@@ -287,6 +308,66 @@ install_soloist() {
   ok "Soloist: $("$dir/soloist" --version 2>/dev/null | head -n 1)"
 }
 
+# Avisa si otro 'pulso' del PATH tapa al recién instalado.
+check_path_shadow() {
+  local found
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  found="$(command -v pulso 2>/dev/null || true)"
+  if [ -n "$found" ] && [ "$found" != "$CARGO_BIN/pulso" ]; then
+    warn "Another pulso at $found comes first in your PATH, so 'pulso' still opens that copy."
+    echo "   Remove it (rm \"$found\") or run $CARGO_BIN/pulso directly."
+  fi
+}
+
+# Trae los cambios del repositorio. Devuelve 0 si hay cambios nuevos, 1 si ya está al día.
+# Se llama dentro de un if, donde set -e no actúa: cada paso comprueba su error.
+update_repo() {
+  local upstream old new
+  have git || die "git is needed to update Pulso."
+  git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 ||
+    die "$REPO_ROOT is not a git clone. Clone Pulso again to update it."
+  if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]; then
+    die "You have local changes in $REPO_ROOT. Commit or stash them, then rerun --update."
+  fi
+  upstream="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" ||
+    die "This branch does not track a remote branch. Set one with: git branch --set-upstream-to=origin/main"
+  info "Checking $upstream for updates"
+  # fetch solo actualiza las referencias remotas; no toca tus ficheros.
+  git -C "$REPO_ROOT" fetch --quiet --tags || die "Could not reach the remote repository. Check your connection."
+  old="$(git -C "$REPO_ROOT" rev-parse HEAD)" || die "Could not read the current commit."
+  new="$(git -C "$REPO_ROOT" rev-parse "$upstream")" || die "Could not read $upstream."
+  if [ "$old" = "$new" ]; then
+    ok "Pulso is up to date ($(git -C "$REPO_ROOT" describe --tags --always))"
+    return 1
+  fi
+  git -C "$REPO_ROOT" merge-base --is-ancestor "$old" "$new" ||
+    die "This branch has commits that are not in $upstream. Update it with git, then rerun the installer."
+  echo "   New changes:"
+  git -C "$REPO_ROOT" log --oneline --no-decorate "$old..$new" | head -n 20 | sed 's/^/     /'
+  confirm "Update Pulso to $(git -C "$REPO_ROOT" describe --tags --always "$new")?" || exit 0
+  run git -C "$REPO_ROOT" merge --ff-only --quiet "$upstream" || die "Could not apply the update."
+  return 0
+}
+
+update() {
+  local args="--after-update"
+  require_tools
+  if update_repo || [ ! -x "$CARGO_BIN/pulso" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      info "Dry run: Pulso would be rebuilt with the new changes"
+      return
+    fi
+    # Se relanza el script ya actualizado, para que aplique sus requisitos nuevos.
+    [ "$ASSUME_YES" -eq 0 ] || args="$args --yes"
+    [ "$WITH_SOLOIST" -eq 1 ] || args="$args --no-soloist"
+    # shellcheck disable=SC2086
+    exec bash "$REPO_ROOT/scripts/install.sh" $args
+  fi
+  detect_platform
+  AFTER_UPDATE=1
+  install_soloist
+}
+
 run_doctor() {
   [ "$DRY_RUN" -eq 0 ] || return 0
   info "Checking the installation (pulso doctor)"
@@ -294,6 +375,11 @@ run_doctor() {
 }
 
 next_steps() {
+  if [ "$AFTER_UPDATE" -eq 1 ]; then
+    echo
+    echo "Pulso is updated. Restart it to use the new version."
+    return
+  fi
   local title="Pulso is installed. To finish setting up Spotify:"
   [ "$DRY_RUN" -eq 0 ] || title="After a real install, finish setting up Spotify:"
   cat <<EOF
@@ -336,6 +422,8 @@ main() {
       -y | --yes) ASSUME_YES=1 ;;
       -n | --dry-run) DRY_RUN=1 ;;
       --no-soloist) WITH_SOLOIST=0 ;;
+      --update) MODE="update" ;;
+      --after-update) AFTER_UPDATE=1 ;;
       --update-soloist) MODE="update-soloist" ;;
       --uninstall) MODE="uninstall" ;;
       -h | --help)
@@ -360,6 +448,10 @@ main() {
       uninstall
       return
       ;;
+    update)
+      update
+      return
+      ;;
     update-soloist)
       detect_platform
       require_tools
@@ -378,10 +470,12 @@ main() {
     Linux) ensure_build_tools_linux ;;
   esac
   install_pulso
+  check_path_shadow
   install_soloist
   run_doctor
   next_steps
 }
 
 # Todo se ejecuta desde aquí: si la descarga del script se corta, no se ejecuta nada a medias.
-main "$@"
+# El exit en la misma línea evita que bash siga leyendo el fichero si --update lo cambia.
+main "$@"; exit

@@ -51,8 +51,9 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         );
         return;
     }
+    // A one-row header on short terminals leaves room for every sidebar view.
     let rows = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if area.height >= 26 { 2 } else { 1 }),
         Constraint::Fill(1),
         Constraint::Length(if area.height >= 28 { 9 } else { 7 }),
         Constraint::Length(2),
@@ -76,10 +77,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             app.local_format.as_str()
         }
     } else {
-        match app.spotify_engine {
-            SpotifyEngine::Soloist => "SPOTIFY · SOLOIST",
-            SpotifyEngine::Librespot => "SPOTIFY · LIBRESPOT",
-        }
+        "SPOTIFY"
     };
     let status = if app.audio_problem().is_some() {
         Some(("Audio needs attention", palette.error))
@@ -112,56 +110,68 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         &app.message
     };
-    let shortcuts = if app.needs_catalog_setup() {
-        vec![
-            Span::styled(
-                " Ctrl+L ",
+    let keys: &[(&str, &str)] = if app.needs_catalog_setup() {
+        &[("Ctrl+L", "set up Spotify"), ("?", "help"), ("q", "quit")]
+    } else {
+        match app.nav {
+            LOCAL_NAV => &[
+                ("Enter", "open/play"),
+                ("Backspace", "parent"),
+                ("Ctrl+O", "folder"),
+                ("Space", "play/pause"),
+                ("?", "help"),
+            ],
+            SERVICES_NAV => &[
+                ("Ctrl+L", "account"),
+                ("e", "restart audio"),
+                (
+                    if app.spotify_engine == SpotifyEngine::Soloist {
+                        "Shift+K"
+                    } else {
+                        "Shift+A"
+                    },
+                    if app.spotify_engine == SpotifyEngine::Soloist {
+                        "API key"
+                    } else {
+                        "authorize audio"
+                    },
+                ),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+            SETTINGS_NAV => &[
+                ("t", "theme"),
+                ("v", "playback bars"),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+            _ => &[
+                ("/", "search"),
+                ("Enter", "open/play"),
+                ("Space", "play/pause"),
+                ("f", "filter"),
+                ("m", "actions"),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+        }
+    };
+    let mut shortcuts = Vec::new();
+    for (index, (key, label)) in keys.iter().enumerate() {
+        let highlight = index == 0 && app.needs_catalog_setup();
+        shortcuts.push(Span::styled(
+            format!(" {key} "),
+            if highlight {
                 Style::default()
                     .bg(palette.selected)
                     .fg(palette.accent)
-                    .bold(),
-            ),
-            Span::raw(" set up Spotify   "),
-            #[cfg(target_os = "linux")]
-            Span::styled("7", Style::default().fg(palette.accent)),
-            #[cfg(target_os = "linux")]
-            Span::raw(" local files   "),
-            Span::styled("?", Style::default().fg(palette.accent)),
-            Span::raw(" help   "),
-            Span::styled("q", Style::default().fg(palette.accent)),
-            Span::raw(" quit"),
-        ]
-    } else if app.nav == LOCAL_NAV {
-        vec![
-            Span::styled("Enter", Style::default().fg(palette.accent)),
-            Span::raw(" open/play  "),
-            Span::styled("Ctrl+O", Style::default().fg(palette.accent)),
-            Span::raw(" folder  "),
-            Span::styled("Space", Style::default().fg(palette.accent)),
-            Span::raw(" play/pause  "),
-            Span::styled("v", Style::default().fg(palette.accent)),
-            Span::raw(" bars  "),
-            Span::styled("?", Style::default().fg(palette.accent)),
-            Span::raw(" help"),
-        ]
-    } else {
-        vec![
-            Span::styled(" / ", Style::default().fg(palette.accent)),
-            Span::raw("search  "),
-            Span::styled("Space", Style::default().fg(palette.accent)),
-            Span::raw(" play/pause  "),
-            Span::styled("Enter", Style::default().fg(palette.accent)),
-            Span::raw(" open/play  "),
-            Span::styled("f/m", Style::default().fg(palette.accent)),
-            Span::raw(" filter/actions  "),
-            Span::styled("v", Style::default().fg(palette.accent)),
-            Span::raw(" bars  "),
-            Span::styled("?", Style::default().fg(palette.accent)),
-            Span::raw(" help  "),
-            Span::styled("q", Style::default().fg(palette.accent)),
-            Span::raw(" quit"),
-        ]
-    };
+                    .bold()
+            } else {
+                Style::default().fg(palette.accent)
+            },
+        ));
+        shortcuts.push(Span::raw(format!("{label}  ")).fg(palette.muted));
+    }
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(message).fg(if app.error {
@@ -180,45 +190,81 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
+/// Sidebar rows: library views on top, services and settings pinned to the bottom
+/// below a rule. Views get blank spacing rows when the panel is tall enough.
+/// Returns the view on each row (None for spacing) and the index of the rule row.
+fn sidebar_rows(height: usize) -> (Vec<Option<usize>>, usize) {
+    let split = SIDEBAR
+        .iter()
+        .position(|&view| view == SERVICES_NAV)
+        .unwrap_or(SIDEBAR.len());
+    let (library, account) = SIDEBAR.split_at(split);
+    let spaced = SIDEBAR.len() * 2 < height;
+    let group = |views: &[usize]| -> Vec<Option<usize>> {
+        views
+            .iter()
+            .flat_map(|&view| {
+                let gap = spaced.then_some(None);
+                std::iter::once(Some(view)).chain(gap)
+            })
+            .collect()
+    };
+    let mut rows = group(library);
+    let bottom = group(account);
+    // Filler so the bottom group sits at the end, then the rule row right above it.
+    // Without room for the rule, the groups simply follow each other.
+    let filler = height.saturating_sub(rows.len() + bottom.len() + 1);
+    let rule = if SIDEBAR.len() < height {
+        rows.extend(std::iter::repeat_n(None, filler + 1));
+        rows.len() - 1
+    } else {
+        usize::MAX
+    };
+    rows.extend(bottom);
+    (rows, rule)
+}
+
+#[cfg(test)]
+pub(super) fn sidebar_rows_for_test(height: usize) -> (Vec<Option<usize>>, usize) {
+    sidebar_rows(height)
+}
+
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let palette = app.theme.palette();
     frame.render_widget(panel(palette, " LIBRARY "), area);
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
-    let footer = if inner.height >= 12 { 4 } else { 0 };
-    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(footer)]).split(inner);
-    let items = NAV
+    let (rows, rule) = sidebar_rows(usize::from(inner.height));
+    let items = rows
         .iter()
         .enumerate()
-        .map(|(i, name)| {
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {}  ", i + 1), Style::default().fg(palette.muted)),
-                Span::raw(*name),
+        .map(|(index, row)| match row {
+            Some(view) => ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!(" {}  ", nav_key(*view)),
+                    Style::default().fg(palette.muted),
+                ),
+                Span::raw(NAV[*view]),
             ]))
-            .style(if i == app.nav {
+            .style(if *view == app.nav {
                 Style::default().fg(palette.accent)
             } else {
                 Style::default().fg(palette.foreground)
-            })
+            }),
+            None if index == rule => ListItem::new(Line::from(format!(
+                " {}",
+                "─".repeat(usize::from(inner.width.saturating_sub(2)))
+            )))
+            .fg(palette.border),
+            None => ListItem::new(""),
         })
         .collect::<Vec<_>>();
-    let stride = if usize::from(rows[0].height) >= NAV.len() * 2 - 1 {
-        2
+    let selected = if app.sidebar_focus {
+        app.nav_cursor
     } else {
-        1
+        app.nav
     };
-    let items = if stride == 2 {
-        items
-            .into_iter()
-            .flat_map(|item| [item, ListItem::new("")])
-            .collect()
-    } else {
-        items
-    };
-    let mut state = ListState::default().with_selected(Some(if app.sidebar_focus {
-        app.nav_cursor * stride
-    } else {
-        app.nav * stride
-    }));
+    let mut state =
+        ListState::default().with_selected(rows.iter().position(|row| *row == Some(selected)));
     frame.render_stateful_widget(
         List::new(items).highlight_style(
             Style::default()
@@ -226,28 +272,11 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
         ),
-        rows[0],
+        inner,
         &mut state,
     );
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(" ────────────────").fg(palette.border),
-            Line::from(if app.signed_in {
-                " ● Catalog connected"
-            } else {
-                " ◌ Connect Spotify"
-            })
-            .fg(if app.signed_in {
-                palette.accent
-            } else {
-                palette.muted
-            }),
-            Line::from(" Ctrl+L  Account").fg(palette.muted),
-        ]),
-        rows[1],
-    );
-    app.sidebar_rect = rows[0];
-    app.sidebar_stride = stride;
+    app.sidebar_rect = inner;
+    app.sidebar_rows = rows;
     app.sidebar_offset = state.offset();
 }
 
@@ -256,9 +285,10 @@ fn draw_content(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_catalog_setup(frame, app, area);
         return;
     }
-    if app.nav == 5 {
-        draw_settings(frame, app, area);
-        return;
+    match app.nav {
+        SETTINGS_NAV => return draw_settings(frame, app, area),
+        SERVICES_NAV => return draw_services(frame, app, area),
+        _ => {}
     }
     let list = if let Some(filter) = &app.content.filter {
         let [prompt, list] =
@@ -596,60 +626,214 @@ fn draw_catalog_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     app.setup_button = button;
 }
 
+/// Section heading inside a panel.
+fn section<'a>(palette: &Palette, title: &'a str) -> Line<'a> {
+    Line::from(format!(" {title}")).fg(palette.accent).bold()
+}
+
+/// One aligned row: shortcut, label and current value.
+fn entry<'a>(palette: &Palette, key: &'a str, label: &'a str, value: Span<'a>) -> Line<'a> {
+    Line::from(vec![
+        Span::raw(format!("   {key:<9}")).fg(palette.accent),
+        Span::raw(format!("{label:<18}")).fg(palette.foreground),
+        value,
+    ])
+}
+
+fn display_folder(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    match home_dir().and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => catalog::clean(&format!("~/{}", rest.to_string_lossy())),
+        None => catalog::clean(&text),
+    }
+}
+
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     let palette = app.theme.palette();
-    let soloist = app.spotify_engine == SpotifyEngine::Soloist;
-    let waveform = if app.show_waveform { "On" } else { "Off" };
+    let on_off = |on: bool| if on { "On" } else { "Off" };
     let mut lines = vec![
-        Line::from(vec![
-            Span::raw("  t        ").fg(palette.accent),
-            Span::raw(format!("Theme · {}", app.theme.name())).fg(palette.foreground),
-        ]),
-        Line::from(format!("  v        Playback bars · {waveform}")).fg(palette.foreground),
-        Line::from(format!("           Local volume · {}%", app.local_volume)).fg(palette.muted),
-        Line::from(if soloist {
-            "  SPOTIFY SOLOIST"
-        } else {
-            "  LIBRESPOT"
-        })
-        .fg(palette.accent)
-        .bold(),
-        Line::from(if app.signed_in {
-            "  Ctrl+L   Reconnect catalog · Connected"
-        } else {
-            "  Ctrl+L   Connect catalog"
-        })
-        .fg(palette.foreground),
-        Line::from(if soloist {
-            "  e       Restart Soloist"
-        } else {
-            "  e       Connect or retry audio"
-        })
-        .fg(palette.foreground),
-        Line::from(if soloist {
-            "  Shift+K Save the Soloist API key"
-        } else {
-            "  Shift+A Authorize audio again"
-        })
-        .fg(palette.foreground),
+        Line::from(""),
+        section(palette, "APPEARANCE"),
+        entry(
+            palette,
+            "t",
+            "Theme",
+            Span::raw(app.theme.name()).fg(palette.foreground),
+        ),
+        entry(
+            palette,
+            "v",
+            "Playback bars",
+            Span::raw(on_off(app.show_waveform)).fg(palette.foreground),
+        ),
     ];
-    if area.height >= 11 {
+    if SIDEBAR.contains(&LOCAL_NAV) {
         lines.extend([
-            Line::from("  Adjust local volume with − / + in Local files.").fg(palette.muted),
-            Line::from(if soloist {
-                "  First use · select Pulso in the Spotify mobile app"
-            } else {
-                "  Configured maximum bitrate · 320 kbps"
-            })
-            .fg(palette.muted),
+            Line::from(""),
+            section(palette, "LOCAL FILES"),
+            entry(
+                palette,
+                "− / +",
+                "Volume",
+                Span::raw(format!("{}%", app.local_volume)).fg(palette.foreground),
+            ),
+            entry(
+                palette,
+                "",
+                "Last folder",
+                Span::raw(display_folder(&app.local_folder)).fg(palette.muted),
+            ),
         ]);
     }
+    lines.extend([
+        Line::from(""),
+        Line::from(format!(
+            " Accounts and audio engines are in Services ({}).",
+            nav_key(SERVICES_NAV)
+        ))
+        .fg(palette.muted),
+    ]);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .block(panel(palette, " SETTINGS ")),
         area,
     );
+}
+
+/// Current state of the Spotify audio engine, for the Services view.
+fn audio_status(app: &App) -> (&'static str, ratatui::style::Color) {
+    let palette = app.theme.palette();
+    if app.audio_problem().is_some() {
+        ("● Needs attention", palette.error)
+    } else if app.playback.logged_in {
+        ("● Ready to play", palette.accent)
+    } else if !app.signed_in {
+        ("○ Connect the account first", palette.muted)
+    } else if app.spotify_engine == SpotifyEngine::Librespot && !app.streaming_authorized {
+        ("○ Not authorized", palette.muted)
+    } else if app.playback.connected {
+        ("◌ Waiting for pairing", palette.secondary)
+    } else {
+        ("○ Not running", palette.muted)
+    }
+}
+
+fn draw_services(frame: &mut Frame, app: &App, area: Rect) {
+    let palette = app.theme.palette();
+    let soloist = app.spotify_engine == SpotifyEngine::Soloist;
+    let (account, account_color) = if app.signed_in {
+        ("● Connected", palette.accent)
+    } else {
+        ("○ Not connected", palette.muted)
+    };
+    let (audio, audio_color) = audio_status(app);
+    let mut lines = vec![
+        Line::from(""),
+        section(palette, "SPOTIFY"),
+        entry(
+            palette,
+            "Ctrl+L",
+            "Account",
+            Span::raw(account).fg(account_color),
+        ),
+        entry(
+            palette,
+            "e",
+            if soloist {
+                "Audio · Soloist"
+            } else {
+                "Audio · librespot"
+            },
+            Span::raw(audio).fg(audio_color),
+        ),
+        if soloist {
+            entry(
+                palette,
+                "Shift+K",
+                "Soloist API key",
+                Span::raw("Save or replace").fg(palette.muted),
+            )
+        } else {
+            entry(
+                palette,
+                "Shift+A",
+                "Audio sign-in",
+                Span::raw("Authorize again").fg(palette.muted),
+            )
+        },
+    ];
+    if soloist && let Some(build) = &app.soloist_build {
+        let (expiry, color) = match build.days_left {
+            days if days <= 0 => ("expired".to_owned(), palette.error),
+            1 => ("expires tomorrow".to_owned(), palette.secondary),
+            days if days <= updates::SOLOIST_WARNING_DAYS => {
+                (format!("expires in {days} days"), palette.secondary)
+            }
+            days => (format!("expires in {days} days"), palette.muted),
+        };
+        lines.push(entry(
+            palette,
+            "",
+            "Soloist build",
+            Span::raw(format!("{} · {expiry}", build.version)).fg(color),
+        ));
+        if build.days_left <= updates::SOLOIST_WARNING_DAYS {
+            lines.push(command_hint(palette, updates::soloist_update_command()));
+        }
+    }
+    if SIDEBAR.contains(&LOCAL_NAV) {
+        lines.extend([
+            Line::from(""),
+            section(palette, "LOCAL FILES"),
+            entry(
+                palette,
+                "",
+                "Status",
+                Span::raw("● Available").fg(palette.accent),
+            ),
+            entry(
+                palette,
+                "",
+                "Folder",
+                Span::raw(display_folder(&app.local_folder)).fg(palette.muted),
+            ),
+        ]);
+    }
+    let current = concat!("v", env!("CARGO_PKG_VERSION"));
+    lines.extend([Line::from(""), section(palette, "PULSO")]);
+    match &app.new_version {
+        Some(tag) => {
+            lines.push(entry(
+                palette,
+                "",
+                "Version",
+                Span::raw(format!("{current} · {tag} available")).fg(palette.secondary),
+            ));
+            lines.push(command_hint(palette, &updates::update_command()));
+        }
+        None => lines.push(entry(
+            palette,
+            "",
+            "Version",
+            Span::raw(current).fg(palette.muted),
+        )),
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(panel(palette, " SERVICES ")),
+        area,
+    );
+}
+
+/// A command to run, aligned under the value column of `entry` rows.
+fn command_hint<'a>(palette: &Palette, command: &str) -> Line<'a> {
+    Line::from(vec![
+        Span::raw(" ".repeat(30)),
+        Span::raw(command.to_owned()).fg(palette.foreground),
+    ])
 }
 
 fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
@@ -670,19 +854,19 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
             ))
         } else {
             Some((
-                "Waiting for Soloist",
-                "Open Settings (6) and press e to retry or Shift+K to set up the key.",
+                "Waiting for audio",
+                "In Services, press e to retry or Shift+K to set up the key.",
             ))
         }
     } else if !app.streaming_authorized {
         Some((
             "Authorize Spotify audio",
-            "Press Enter on a track, or open Settings (6) and press e.",
+            "Press Enter on a track, or press e in Services.",
         ))
     } else {
         Some((
             "Waiting for native audio",
-            "To retry the connection, open Settings (6) and press e.",
+            "To retry the connection, press e in Services.",
         ))
     }
 }
@@ -983,13 +1167,14 @@ fn draw_cover_modal(frame: &mut Frame, app: &mut App) {
 }
 
 fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
+    if matches!(modal, Modal::Help) {
+        return draw_help(frame, app);
+    }
     let palette = app.theme.palette();
     let error = app.error.then_some(app.message.as_str());
     let area = frame.area();
-    let help = matches!(modal, Modal::Help);
     let width = area.width.saturating_sub(6).min(88);
     let max_height = match modal {
-        Modal::Help => 24,
         Modal::Actions(menu) => menu.actions.len() as u16 + 5,
         _ => 18,
     };
@@ -1026,32 +1211,7 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
             frame.render_widget(Paragraph::new(rows), inner);
             return;
         }
-        Modal::Help => (
-            " KEYBOARD ",
-            vec![
-                "NAVIGATION",
-                if cfg!(target_os = "linux") {
-                    "  /  Search      1–7  Views      Tab  Sidebar / results"
-                } else {
-                    "  /  Search      1–6  Views      Tab  Sidebar / results"
-                },
-                "  ↑↓ or j/k  Select      Enter  Open / play",
-                "  Backspace  Back      PageDown  More results",
-                "  [ / ]  Search category      a  Add track to queue",
-                "  f  Filter list      m / M  Selected / playing actions",
-                "PLAYBACK",
-                "  Space  Play / pause      n / p  Next / previous",
-                "  ← / →  Seek 10 seconds      − / +  Volume",
-                "  s  Mix      r  Loop      Ctrl+Enter  Play collection",
-                "  c  Cover art",
-                "ACCOUNT & APP",
-                "  Ctrl+L  Connect Spotify      Ctrl+O  Open Spotify link",
-                "  Ctrl+R  Reload    v  Show / hide bars    q / Ctrl+C  Quit",
-                "  Esc  Close / cancel",
-            ],
-            None,
-            false,
-        ),
+        Modal::Help => unreachable!("help uses its own layout"),
         Modal::Client(input) => (
             " CONNECT SPOTIFY ",
             vec![
@@ -1140,18 +1300,7 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
         panel(palette, title).border_style(Style::default().fg(palette.secondary)),
         rect,
     );
-    let mut inner = rect.inner(ratatui::layout::Margin::new(2, 1));
-    if help {
-        let [body, footer] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
-        frame.render_widget(
-            Line::from(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
-                .right_aligned()
-                .fg(palette.secondary),
-            footer,
-        );
-        inner = body;
-    }
+    let inner = rect.inner(ratatui::layout::Margin::new(2, 1));
     let mut text = lines
         .into_iter()
         .map(|line| Line::from(line).fg(palette.muted))
@@ -1180,6 +1329,139 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
     frame.render_widget(
         Paragraph::new(Text::from(text)).wrap(Wrap { trim: false }),
         inner,
+    );
+}
+
+type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
+
+const HELP_LEFT: [HelpSection; 2] = [
+    (
+        "NAVIGATION",
+        &[
+            ("1–9", "Open a view"),
+            ("Tab", "Sidebar / list"),
+            ("↑ ↓  j k", "Move"),
+            ("Enter", "Open / play"),
+            ("Backspace", "Back"),
+            ("PageDown", "More results"),
+            ("/", "Search"),
+            ("[ ]", "Search category"),
+        ],
+    ),
+    (
+        "LISTS",
+        &[
+            ("f", "Filter list"),
+            ("m", "Item actions"),
+            ("M", "Playing actions"),
+            ("a", "Add to queue"),
+            ("Ctrl+Enter", "Play collection"),
+        ],
+    ),
+];
+
+const HELP_RIGHT: [HelpSection; 2] = [
+    (
+        "PLAYBACK",
+        &[
+            ("Space", "Play / pause"),
+            ("n  p", "Next / previous"),
+            ("←  →", "Seek 10 s"),
+            ("−  +", "Volume"),
+            ("s", "Shuffle"),
+            ("r", "Repeat"),
+            ("c", "Cover art"),
+            ("v", "Playback bars"),
+        ],
+    ),
+    (
+        "APP",
+        &[
+            ("Ctrl+L", "Spotify account"),
+            ("Ctrl+O", "Open link/folder"),
+            ("Ctrl+R", "Reload view"),
+            ("Esc", "Close / cancel"),
+            ("?", "This help"),
+            ("q", "Quit"),
+        ],
+    ),
+];
+
+/// Lines for one help column. Blank lines between sections only when there is room.
+fn help_column(palette: &Palette, sections: &[HelpSection], spaced: bool) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, (title, keys)) in sections.iter().enumerate() {
+        if index > 0 && spaced {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(*title).fg(palette.accent).bold());
+        lines.extend(keys.iter().map(|(key, label)| {
+            Line::from(vec![
+                Span::raw(format!("  {key:<11}"))
+                    .fg(palette.foreground)
+                    .bold(),
+                Span::raw(*label).fg(palette.muted),
+            ])
+        }));
+    }
+    lines
+}
+
+fn help_height(sections: &[HelpSection], spaced: bool) -> u16 {
+    let rows: usize = sections.iter().map(|(_, keys)| keys.len() + 1).sum();
+    (rows + if spaced { sections.len() - 1 } else { 0 }) as u16
+}
+
+fn draw_help(frame: &mut Frame, app: &App) {
+    let palette = app.theme.palette();
+    let area = frame.area();
+    let width = area.width.saturating_sub(6).min(76);
+    let full = help_height(&HELP_LEFT, true).max(help_height(&HELP_RIGHT, true));
+    // Border (2) + top padding (1) + body + gap (1) + footer (1).
+    let height = (full + 5).min(area.height.saturating_sub(2));
+    let rect = Rect::new(
+        (area.width - width) / 2,
+        (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let block = panel(palette, " KEYBOARD ").border_style(Style::default().fg(palette.secondary));
+    let inner = block.inner(rect).inner(ratatui::layout::Margin::new(2, 0));
+    frame.render_widget(block, rect);
+    let [_, body, _, footer] = Layout::vertical([
+        Constraint::Length(u16::from(inner.height > full + 2)),
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(inner.height > full + 1)),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let spaced = body.height >= full;
+    let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+        .spacing(2)
+        .areas(body);
+    frame.render_widget(
+        Paragraph::new(help_column(palette, &HELP_LEFT, spaced)),
+        left,
+    );
+    frame.render_widget(
+        Paragraph::new(help_column(palette, &HELP_RIGHT, spaced)),
+        right,
+    );
+    let [hint, version] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(16)]).areas(footer);
+    frame.render_widget(
+        Line::from(vec![
+            Span::raw("Esc").fg(palette.foreground).bold(),
+            Span::raw(" close").fg(palette.muted),
+        ]),
+        hint,
+    );
+    frame.render_widget(
+        Line::from(concat!("Pulso v", env!("CARGO_PKG_VERSION")))
+            .right_aligned()
+            .fg(palette.secondary),
+        version,
     );
 }
 

@@ -17,6 +17,8 @@
     Show what would be done without changing anything.
 .PARAMETER NoSoloist
     Do not download Spotify Soloist.
+.PARAMETER Update
+    Pull the latest Pulso, rebuild it, and refresh Soloist if it expires soon.
 .PARAMETER UpdateSoloist
     Only download the current Soloist build (builds expire after 90 days).
 .PARAMETER Uninstall
@@ -27,6 +29,9 @@ param(
     [switch]$Yes,
     [switch]$DryRun,
     [switch]$NoSoloist,
+    [switch]$Update,
+    # Lo usa el propio script al relanzarse tras -Update.
+    [switch]$AfterUpdate,
     [switch]$UpdateSoloist,
     [switch]$Uninstall
 )
@@ -191,8 +196,21 @@ function Assert-ManagedDir([string]$Dir) {
     if ($Dir -notmatch '\\Pulso\\bin$') { throw "Refusing to manage an unexpected Soloist folder: $Dir" }
 }
 
+# Tras -Update solo se descarga Soloist si falta o caduca en menos de 14 días.
+function Test-SoloistCurrent {
+    if (-not $AfterUpdate) { return $false }
+    $days = 0
+    if (-not [int]::TryParse([string](Get-PulsoPath 'soloist_days_left'), [ref]$days)) { return $false }
+    if ($days -gt 14) {
+        Write-Ok "Soloist is current ($days days until it expires)"
+        return $true
+    }
+    return $false
+}
+
 function Install-Soloist([string]$TempDir) {
     if ($NoSoloist) { return }
+    if (-not $DryRun -and (Test-SoloistCurrent)) { return }
     if ($DryRun) {
         Write-Host "   [dry-run] download $SoloistUrl into Pulso's soloist folder (see pulso paths)"
         return
@@ -227,6 +245,73 @@ function Install-Soloist([string]$TempDir) {
     Write-Ok "Soloist: $version"
 }
 
+# Avisa si otro pulso del PATH tapa al recién instalado.
+function Test-PathShadow {
+    if ($DryRun) { return }
+    $expected = Join-Path (Get-CargoBin) 'pulso.exe'
+    $found = Get-Command 'pulso' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and ($found.Source -ne $expected)) {
+        Write-Warn "Another pulso at $($found.Source) comes first in your PATH, so 'pulso' still opens that copy. Remove it or run $expected."
+    }
+}
+
+# Trae los cambios del repositorio. Devuelve $true si hay cambios nuevos.
+function Sync-Repository([string]$RepoRoot) {
+    if (-not (Test-Command 'git')) { throw 'git is needed to update Pulso.' }
+    & git -C $RepoRoot rev-parse --git-dir *> $null
+    if ($LASTEXITCODE -ne 0) { throw "$RepoRoot is not a git clone. Clone Pulso again to update it." }
+    if (& git -C $RepoRoot status --porcelain --untracked-files=no) {
+        throw "You have local changes in $RepoRoot. Commit or stash them, then rerun -Update."
+    }
+    $upstream = & git -C $RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'This branch does not track a remote branch. Set one with: git branch --set-upstream-to=origin/main'
+    }
+    Write-Step "Checking $upstream for updates"
+    # fetch solo actualiza las referencias remotas; no toca tus ficheros.
+    Invoke-Native 'git' @('-C', $RepoRoot, 'fetch', '--quiet', '--tags')
+    $old = & git -C $RepoRoot rev-parse HEAD
+    $new = & git -C $RepoRoot rev-parse $upstream
+    if ($old -eq $new) {
+        Write-Ok "Pulso is up to date ($(& git -C $RepoRoot describe --tags --always))"
+        return $false
+    }
+    & git -C $RepoRoot merge-base --is-ancestor $old $new
+    if ($LASTEXITCODE -ne 0) {
+        throw "This branch has commits that are not in $upstream. Update it with git, then rerun the installer."
+    }
+    Write-Host '   New changes:'
+    & git -C $RepoRoot log --oneline --no-decorate "$old..$new" | Select-Object -First 20 | ForEach-Object { Write-Host "     $_" }
+    $target = & git -C $RepoRoot describe --tags --always $new
+    if (-not (Confirm-Step "Update Pulso to $target?")) { exit 0 }
+    Invoke-Step "git merge --ff-only $upstream" {
+        Invoke-Native 'git' @('-C', $RepoRoot, 'merge', '--ff-only', '--quiet', $upstream)
+    }
+    return $true
+}
+
+function Invoke-Update([string]$RepoRoot, [string]$TempDir) {
+    $changed = Sync-Repository $RepoRoot
+    $installed = Test-Path (Join-Path (Get-CargoBin) 'pulso.exe')
+    if ($changed -or -not $installed) {
+        if ($DryRun) {
+            Write-Step 'Dry run: Pulso would be rebuilt with the new changes'
+            return
+        }
+        # Se relanza el script ya actualizado, para que aplique sus requisitos nuevos.
+        $arguments = @('-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-AfterUpdate')
+        if ($Yes) { $arguments += '-Yes' }
+        if ($NoSoloist) { $arguments += '-NoSoloist' }
+        $hostPath = (Get-Process -Id $PID).Path
+        & $hostPath @arguments
+        if ($LASTEXITCODE -ne 0) { throw 'The updated installer failed. See the messages above.' }
+        return
+    }
+    Assert-Platform
+    $script:AfterUpdate = $true
+    Install-Soloist $TempDir
+}
+
 function Invoke-Doctor {
     if ($DryRun) { return }
     Write-Step 'Checking the installation (pulso doctor)'
@@ -235,6 +320,11 @@ function Invoke-Doctor {
 }
 
 function Show-NextStep {
+    if ($AfterUpdate) {
+        Write-Host ''
+        Write-Host 'Pulso is updated. Restart it to use the new version.'
+        return
+    }
     $title = 'Pulso is installed. To finish setting up Spotify:'
     if ($DryRun) { $title = 'After a real install, finish setting up Spotify:' }
     Write-Host @"
@@ -279,6 +369,8 @@ try {
     Add-CargoToPath
     if ($Uninstall) {
         Invoke-Uninstall
+    } elseif ($Update) {
+        Invoke-Update $repoRoot $tempDir
     } elseif ($UpdateSoloist) {
         Assert-Platform
         if (-not (Test-Path (Join-Path (Get-CargoBin) 'pulso.exe'))) { throw 'Install Pulso first: .\scripts\install.ps1' }
@@ -289,6 +381,7 @@ try {
         Install-Rust $tempDir
         Install-VsBuildTool
         Install-Pulso $repoRoot
+        Test-PathShadow
         Install-Soloist $tempDir
         Invoke-Doctor
         Show-NextStep

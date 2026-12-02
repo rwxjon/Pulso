@@ -38,6 +38,10 @@ pub fn run(cli: Cli) -> Result<()> {
                 println!("soloist_dir={}", dir.display());
             }
             println!("soloist={}", config.soloist_bin.display());
+            if let Some(build) = crate::updates::soloist_build(config) {
+                println!("soloist_version={}", build.version);
+                println!("soloist_days_left={}", build.days_left);
+            }
             return Ok(());
         }
         Command::Providers => {
