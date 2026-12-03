@@ -33,7 +33,6 @@ use serde_json::{Value, json};
 
 use crate::{
     catalog::{self, AuthFlow, BrowserSignIn, Catalog, MediaItem, Page},
-    cli::SpotifyEngine,
     config::{Config, home_dir},
     local,
     player::{self, Player},
@@ -111,8 +110,6 @@ enum CatalogEvent {
         remember: bool,
     },
     SignedIn,
-    AudioAuthorized(String),
-    AudioAuthError(String),
     Error {
         id: Option<u64>,
         message: String,
@@ -140,13 +137,6 @@ fn catalog_worker(mut catalog: Catalog) -> (Sender<CatalogRequest>, Receiver<Cat
                         .fetch(&url)
                         .map(|page| CatalogEvent::Page { id, page, append }),
                 ),
-                CatalogRequest::CompleteAuth { flow, callback } if flow.is_audio() => {
-                    let event = match catalog.complete_audio_auth(flow, &callback) {
-                        Ok(token) => CatalogEvent::AudioAuthorized(token),
-                        Err(error) => CatalogEvent::AudioAuthError(format!("{error:#}")),
-                    };
-                    (None, Ok(event))
-                }
                 CatalogRequest::CompleteAuth { flow, callback } => (
                     None,
                     catalog
@@ -242,7 +232,6 @@ enum Modal {
     },
     Exchanging,
     SignInError(String),
-    AudioSignIn,
     SoloistKey(Input),
     Reference(Input),
     Folder(Input),
@@ -472,12 +461,9 @@ struct App {
     queue: Vec<MediaItem>,
     client_id: String,
     signed_in: bool,
-    streaming_authorized: bool,
-    spotify_engine: SpotifyEngine,
     pending_play: Option<PlaySelection>,
     audio_error: Option<String>,
     pairing_error: Option<&'static str>,
-    track_error: Option<&'static str>,
     local_folder: PathBuf,
     local_entries: Vec<local::Entry>,
     local_active: bool,
@@ -515,7 +501,6 @@ impl App {
         catalog_tx: Sender<CatalogRequest>,
         client_id: String,
         signed_in: bool,
-        spotify_engine: SpotifyEngine,
     ) -> Self {
         Self {
             nav: 0,
@@ -536,12 +521,9 @@ impl App {
             queue: Vec::new(),
             client_id,
             signed_in,
-            streaming_authorized: false,
-            spotify_engine,
             pending_play: None,
             audio_error: None,
             pairing_error: None,
-            track_error: None,
             local_folder: default_music_folder(),
             local_entries: Vec::new(),
             local_active: false,
@@ -575,14 +557,11 @@ impl App {
     }
 
     fn audio_problem(&self) -> Option<&str> {
-        self.pairing_error
-            .or(self.audio_error.as_deref())
-            .or(self.track_error)
+        self.pairing_error.or(self.audio_error.as_deref())
     }
 
     fn clear_audio_problem(&mut self) {
         self.audio_error = None;
-        self.track_error = None;
     }
 
     fn reset_soloist_playback(&mut self) {
@@ -857,10 +836,10 @@ impl App {
     }
     fn start_sign_in(&mut self, client_id: String) {
         self.client_id = client_id.trim().to_owned();
-        self.open_sign_in(BrowserSignIn::start(&self.client_id), false);
+        self.open_sign_in(BrowserSignIn::start(&self.client_id));
     }
 
-    fn open_sign_in(&mut self, attempt: Result<BrowserSignIn>, audio: bool) {
+    fn open_sign_in(&mut self, attempt: Result<BrowserSignIn>) {
         self.notice("", false);
         self.modal = Some(match attempt {
             Ok(sign_in) => Modal::Callback {
@@ -870,12 +849,7 @@ impl App {
             },
             Err(error) => {
                 self.pending_play = None;
-                if audio {
-                    self.notice(format!("{error:#}"), true);
-                    Modal::AudioSignIn
-                } else {
-                    Modal::SignInError(format!("{error:#}"))
-                }
+                Modal::SignInError(format!("{error:#}"))
             }
         });
     }
@@ -905,14 +879,8 @@ impl App {
         match sign_in.poll() {
             Ok(Some(callback)) => self.finish_sign_in(callback),
             Err(error) => {
-                let audio = sign_in.flow.is_audio();
                 self.pending_play = None;
-                self.modal = Some(if audio {
-                    self.notice(format!("{error:#}"), true);
-                    Modal::AudioSignIn
-                } else {
-                    Modal::SignInError(format!("{error:#}"))
-                });
+                self.modal = Some(Modal::SignInError(format!("{error:#}")));
             }
             Ok(None) if matches!(browser.try_recv(), Ok(false)) => {
                 self.notice("Could not open your browser. Check the default browser and press Ctrl+O to retry.", true);
@@ -1040,24 +1008,14 @@ impl App {
         self.clear_audio_problem();
         if !self.playback.logged_in {
             self.pending_play = Some(selection);
-            if self.spotify_engine == SpotifyEngine::Soloist {
-                if self.playback.connected {
-                    self.notice(
-                        "On the same Wi-Fi, choose Pulso under Connect in the Spotify mobile app.",
-                        false,
-                    );
-                } else {
-                    let _ = self.player.tx.send(player::Request::Retry);
-                    self.notice("Starting Soloist. Waiting for the audio connection…", false);
-                }
-            } else if self.streaming_authorized {
-                let _ = self.player.tx.send(player::Request::Retry);
+            if self.playback.connected {
                 self.notice(
-                    "Connecting audio. Your selection will play when ready.",
+                    "On the same Wi-Fi, choose Pulso under Connect in the Spotify mobile app.",
                     false,
                 );
             } else {
-                self.modal = Some(Modal::AudioSignIn);
+                let _ = self.player.tx.send(player::Request::Retry);
+                self.notice("Starting Soloist. Waiting for the audio connection…", false);
             }
             return;
         }
@@ -1150,10 +1108,7 @@ impl App {
                 let collection = matches!(item.kind.as_str(), "track" | "episode")
                     .then(|| self.content.collection.clone())
                     .flatten();
-                if force_play
-                    && self.spotify_engine == SpotifyEngine::Soloist
-                    && let Some(uri) = collection
-                {
+                if force_play && let Some(uri) = collection {
                     self.play(PlaySelection {
                         item: MediaItem {
                             uri,
@@ -1278,9 +1233,6 @@ impl App {
                 match self.modal.take() {
                     Some(Modal::Client(input)) => self.start_sign_in(input.text),
                     Some(Modal::SignInError(_)) => self.login(),
-                    Some(Modal::AudioSignIn) => {
-                        self.open_sign_in(BrowserSignIn::start_audio(), true)
-                    }
                     Some(Modal::SoloistKey(input)) => {
                         self.use_spotify();
                         self.clear_audio_problem();
@@ -1474,28 +1426,12 @@ impl App {
             }
             KeyCode::Char('e') if self.nav == SERVICES_NAV => {
                 self.clear_audio_problem();
-                if self.spotify_engine == SpotifyEngine::Soloist {
-                    self.use_spotify();
-                    self.reset_soloist_playback();
-                    let _ = self.player.tx.send(player::Request::RestartSoloist);
-                    self.notice("Restarting Spotify audio…", false);
-                } else if self.streaming_authorized {
-                    self.use_spotify();
-                    let _ = self.player.tx.send(player::Request::Retry);
-                    self.notice("Connecting Spotify audio…", false);
-                } else {
-                    self.modal = Some(Modal::AudioSignIn);
-                }
+                self.use_spotify();
+                self.reset_soloist_playback();
+                let _ = self.player.tx.send(player::Request::RestartSoloist);
+                self.notice("Restarting Spotify audio…", false);
             }
-            KeyCode::Char('A')
-                if self.nav == SERVICES_NAV && self.spotify_engine == SpotifyEngine::Librespot =>
-            {
-                self.clear_audio_problem();
-                self.modal = Some(Modal::AudioSignIn);
-            }
-            KeyCode::Char('K')
-                if self.nav == SERVICES_NAV && self.spotify_engine == SpotifyEngine::Soloist =>
-            {
+            KeyCode::Char('K') if self.nav == SERVICES_NAV => {
                 self.modal = Some(Modal::SoloistKey(Input::default()));
             }
             _ => {}
@@ -1592,19 +1528,6 @@ impl App {
                     self.navigate(self.nav);
                 }
             }
-            CatalogEvent::AudioAuthorized(token) => {
-                self.use_spotify();
-                self.modal = None;
-                self.clear_audio_problem();
-                self.notice("Connecting Spotify audio…", false);
-                let _ = self.player.tx.send(player::Request::Connect(token));
-            }
-            CatalogEvent::AudioAuthError(message) => {
-                self.pending_play = None;
-                self.audio_error = Some(message.clone());
-                self.notice(message, true);
-                self.modal = Some(Modal::AudioSignIn);
-            }
             CatalogEvent::Error { id: None, message } => {
                 self.modal = Some(Modal::SignInError(message));
             }
@@ -1690,11 +1613,7 @@ impl App {
                         self.content.refresh_filter();
                     }
                 }
-                if value["type"] == "playback_state" && self.playback.playing {
-                    self.track_error = None;
-                }
                 if value["type"] == "auth_state" && self.playback.logged_in {
-                    self.streaming_authorized = true;
                     self.clear_audio_problem();
                     self.pairing_error = None;
                     if let Some(item) = self.pending_play.take() {
@@ -1751,8 +1670,6 @@ impl App {
                 self.pairing_error = Some(message);
             }
             player::Event::PairingFailure(_) => {}
-            #[cfg(librespot_engine)]
-            player::Event::TrackFailure(message) => self.track_error = Some(message),
             player::Event::Disconnected => {
                 self.playback = Playback::default();
                 self.pending_play = None;
@@ -1789,12 +1706,7 @@ fn default_music_folder() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn run(
-    config: Config,
-    client_id: Option<String>,
-    music_dir: Option<PathBuf>,
-    engine: SpotifyEngine,
-) -> Result<()> {
+pub fn run(config: Config, client_id: Option<String>, music_dir: Option<PathBuf>) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The interactive player needs a terminal. Run `pulso` in your terminal, or use `pulso --help` for shell commands"
@@ -1807,9 +1719,8 @@ pub fn run(
     let client_id = catalog.client_id.clone();
     let signed_in = catalog.signed_in();
     let (catalog_tx, catalog_rx) = catalog_worker(catalog);
-    let streaming_authorized = Player::has_credentials(&config);
-    let update_rx = updates::spawn(config.clone(), engine == SpotifyEngine::Soloist);
-    let player = Player::spawn(config, engine, music_dir.is_none());
+    let update_rx = updates::spawn(config.clone());
+    let player = Player::spawn(config, music_dir.is_none());
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     execute!(
@@ -1820,9 +1731,8 @@ pub fn run(
         Hide
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::new(player, catalog_tx, client_id, signed_in, engine);
+    let mut app = App::new(player, catalog_tx, client_id, signed_in);
     app.cover_display = cover::Display::from_terminal();
-    app.streaming_authorized = streaming_authorized;
     app.theme = prefs.theme;
     app.show_waveform = prefs.show_waveform;
     app.local_volume = prefs.local_volume;
@@ -1976,13 +1886,7 @@ mod tests {
 
     fn test_app() -> App {
         let (tx, _) = mpsc::channel();
-        App::new(
-            Player::fake(),
-            tx,
-            String::new(),
-            false,
-            SpotifyEngine::Librespot,
-        )
+        App::new(Player::fake(), tx, String::new(), false)
     }
 
     fn screen_text(app: &mut App, width: u16, height: u16) -> String {
@@ -2052,13 +1956,7 @@ mod tests {
     #[test]
     fn setup_keys_open_the_saved_client_and_escape_returns_to_the_catalog() {
         let (tx, _) = mpsc::channel();
-        let mut app = App::new(
-            Player::fake(),
-            tx,
-            "saved-client".into(),
-            false,
-            SpotifyEngine::Librespot,
-        );
+        let mut app = App::new(Player::fake(), tx, "saved-client".into(), false);
         for (code, modifiers) in [
             (KeyCode::Enter, KeyModifiers::NONE),
             (KeyCode::Char('l'), KeyModifiers::CONTROL),
@@ -2098,7 +1996,7 @@ mod tests {
     }
 
     #[test]
-    fn first_track_waits_for_audio_authorization_and_escape_cancels() {
+    fn first_track_waits_for_soloist_and_escape_cancels() {
         let mut app = test_app();
         app.signed_in = true;
         app.content.items.push(MediaItem {
@@ -2108,17 +2006,15 @@ mod tests {
         });
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         app.key(enter);
-        assert!(matches!(app.modal, Some(Modal::AudioSignIn)));
+        assert!(app.modal.is_none());
         assert_eq!(app.pending_play.as_ref().unwrap().item.title, "Test track");
-        assert!(screen_text(&mut app, 72, 22).contains("CONNECT SPOTIFY AUDIO"));
+        assert!(app.message.contains("Starting Soloist"));
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.pending_play.is_none());
         app.key(enter);
-        app.modal = None;
         app.player_event(player::Event::Message(json!({
             "type": "auth_state", "logged_in": true
         })));
-        assert!(app.streaming_authorized);
         assert!(app.pending_play.is_none());
         assert!(app.message.contains("Opening Test track"));
     }
@@ -2173,13 +2069,7 @@ mod tests {
     #[test]
     fn playlist_failure_is_visible_and_retry_keeps_the_playlist_open() {
         let (tx, rx) = mpsc::channel();
-        let mut app = App::new(
-            Player::fake(),
-            tx,
-            String::new(),
-            true,
-            SpotifyEngine::Soloist,
-        );
+        let mut app = App::new(Player::fake(), tx, String::new(), true);
         app.nav = 2;
         app.content.items.push(MediaItem {
             kind: "playlist".into(),
@@ -2259,13 +2149,7 @@ mod tests {
     #[test]
     fn item_actions_open_the_linked_album_and_return_to_the_list() {
         let (tx, rx) = mpsc::channel();
-        let mut app = App::new(
-            Player::fake(),
-            tx,
-            String::new(),
-            true,
-            SpotifyEngine::Soloist,
-        );
+        let mut app = App::new(Player::fake(), tx, String::new(), true);
         app.nav = 2;
         app.content.items = vec![MediaItem::from_api(&json!({
             "type": "track", "name": "Digital Love", "uri": "spotify:track:0123456789abcdefghijAB",
@@ -2399,7 +2283,6 @@ mod tests {
     fn services_view_holds_account_and_audio_state() {
         let mut app = test_app();
         app.signed_in = true;
-        app.spotify_engine = SpotifyEngine::Soloist;
         let key = char::from(b'0' + nav_key(SERVICES_NAV) as u8);
         app.key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
         assert_eq!(app.nav, SERVICES_NAV);
@@ -2418,7 +2301,6 @@ mod tests {
     #[test]
     fn services_show_update_and_soloist_expiry_notices() {
         let mut app = test_app();
-        app.spotify_engine = SpotifyEngine::Soloist;
         app.navigate(SERVICES_NAV);
         app.update_notice(updates::Notice::Soloist(SoloistBuild {
             version: "1.4.0.29".into(),
@@ -2512,7 +2394,6 @@ mod tests {
     #[test]
     fn soloist_retains_the_selected_track_until_pairing_completes() {
         let mut app = test_app();
-        app.spotify_engine = SpotifyEngine::Soloist;
         app.signed_in = true;
         app.player_event(player::Event::Message(
             json!({"type": "auth_state", "logged_in": false}),
@@ -2623,7 +2504,6 @@ mod tests {
         use ratatui::backend::TestBackend;
         let mut app = test_app();
         app.signed_in = true;
-        app.spotify_engine = SpotifyEngine::Soloist;
         app.nav = 1;
         app.nav_cursor = 1;
         app.content.title = "Liked songs".into();

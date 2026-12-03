@@ -34,13 +34,7 @@ const TRACKS: [(&str, &str, &str); 9] = [
 
 fn demo_app() -> App {
     let (tx, _) = mpsc::channel();
-    let mut app = App::new(
-        Player::fake(),
-        tx,
-        String::new(),
-        true,
-        SpotifyEngine::Soloist,
-    );
+    let mut app = App::new(Player::fake(), tx, String::new(), true);
     app.local_folder = PathBuf::from("/home/you/Music");
     app.queue = Vec::new();
     app.playback.connected = true;

@@ -36,7 +36,7 @@ impl CallbackListener {
                 && redirect.host_str() == Some("127.0.0.1")
                 && redirect.username().is_empty()
                 && redirect.password().is_none()
-                && matches!(redirect.path(), "/callback" | "/login")
+                && redirect.path() == "/callback"
                 && redirect.query().is_none()
                 && redirect.fragment().is_none(),
             "Invalid local Spotify redirect URI"

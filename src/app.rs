@@ -22,12 +22,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 cfg!(target_os = "linux") || cli.music_dir.is_none(),
                 "Local file playback is available on Linux. Start Pulso without --music-dir or PULSO_MUSIC_DIR to use Soloist."
             );
-            return crate::tui::run(
-                provider.config,
-                cli.client_id,
-                cli.music_dir,
-                cli.spotify_engine,
-            );
+            return crate::tui::run(provider.config, cli.client_id, cli.music_dir);
         }
         Command::Doctor => return doctor::run(&provider),
         Command::Paths => {

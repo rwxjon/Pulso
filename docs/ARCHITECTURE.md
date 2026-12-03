@@ -21,7 +21,6 @@ flowchart LR
     Browser[Browser during sign-in] -->|Loopback callback| TUI
     TUI --> Player[Audio worker]
     Player -->|Loopback WebSocket| Soloist[Managed Soloist process]
-    Player --> Engine[Optional librespot]
     Player --> Local[Symphonia local decoder]
     Engine --> LinuxAudio[PulseAudio / PipeWire-Pulse]
     Soloist --> SystemAudio[Native audio output]
@@ -49,7 +48,6 @@ prevent a late response from replacing a newer search or another library view.
 | `tui/media.rs` | Linux MPRIS metadata and desktop commands over the session bus. |
 | `catalog.rs` | Spotify catalog/library API, normalized media items, pagination, PKCE, refresh, and private storage. |
 | `player.rs` | Platform audio routing, playback events, and cleanup. |
-| `player/librespot.rs` | Optional Linux librespot session, transport, and playback state. |
 | `player/soloist.rs` | Soloist child lifecycle, loopback WebSocket, device activation, and playback commands. |
 | `local.rs` | Folder browsing, FLAC/MP3/Vorbis metadata and decoding, and PulseAudio output. |
 | `cli.rs`, `app.rs` | Startup selection and secondary shell utilities. |
@@ -78,23 +76,17 @@ waits for its child and can terminate it if graceful shutdown fails.
 
 Soloist accepts a single URI for each play request. Pressing Enter plays the
 selected track. Ctrl+Enter sends the collection URI and starts at the beginning.
-Both Spotify engines use their own queue commands and events.
+Soloist's own queue commands and events drive the queue view.
 
-The optional embedded librespot engine is compiled only on Linux with the
-`librespot` Cargo feature; `build.rs` sets `cfg(librespot_engine)` for that case,
-and other Linux builds use an uninhabited stand-in (`player/librespot_stub.rs`).
-It owns its Spotify session, player, mixer,
-and playback task. It receives the browsed album or playlist URI together with
-the selected track and starts the collection at that track. Cargo pins the
-librespot revision exposing these APIs. Its session files are separate from
-Soloist's data.
+Soloist is the only Spotify engine. An embedded librespot engine existed until
+December 2026 and was removed: its dependency tree carried RustSec advisories
+without compatible fixes, and Soloist covers playback on every target.
 
 ## Catalog and account model
 
 The catalog uses the user's Spotify developer app with OAuth PKCE. Soloist
 pairs through the Spotify app's device picker and stores its own session.
-Librespot uses a separate playback OAuth client. Its callback is bound to
-`127.0.0.1:5588/login` and the catalog callback to `127.0.0.1:8898/callback`.
+The catalog callback is bound to `127.0.0.1:8898/callback`.
 
 `Ctrl+L` opens the account dialog. Before opening Spotify's authorization page,
 Pulso generates a random PKCE verifier and state and binds a temporary listener
@@ -159,8 +151,7 @@ resize message instead of constructing invalid rectangles.
 A capable engine is distinct from a selected preference, delivered stream, and
 final output signal. No verified-lossless indicator is shown without telemetry
 that proves the delivered stream. Do not infer input quality from PipeWire PCM
-format. Soloist supports lossless playback when Spotify provides it. Librespot
-requests 320 kbps lossy streams.
+format. Soloist supports lossless playback when Spotify provides it.
 
 Tests cover OAuth validation, private storage, API data parsing, stale responses,
 input modes, rendering sizes, process ownership, local protocol behavior, and
@@ -170,7 +161,6 @@ remain manual integration checks until completed with evidence.
 ## References
 
 - [Ratatui](https://ratatui.rs/)
-- [librespot](https://github.com/librespot-org/librespot)
 - [Soloist WebSocket API](https://developer.spotify.com/documentation/soloist/reference/websocket-api)
 - [Spotify PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)
 - [Search](https://developer.spotify.com/documentation/web-api/reference/search)

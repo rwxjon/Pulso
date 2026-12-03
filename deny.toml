@@ -1,7 +1,7 @@
 # Configuración de cargo-deny: https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# Las mismas plataformas que el CI (incluye las dependencias solo de Linux, como librespot).
+# Las mismas plataformas que el CI (incluye las dependencias solo de Linux).
 targets = [
   "x86_64-unknown-linux-gnu",
   "aarch64-apple-darwin",
@@ -33,13 +33,6 @@ allow = [
   "MPL-2.0",
 ]
 
-# webpki (vía librespot-core → hyper-proxy2) no declara licencia en Cargo.toml.
-# Su LICENSE es ISC y los ficheros de third-party/chromium son BSD-3-Clause.
-[[licenses.clarify]]
-crate = "webpki"
-expression = "ISC AND BSD-3-Clause"
-license-files = [{ path = "LICENSE", hash = 0x001c7e6c }]
-
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
@@ -47,4 +40,3 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/librespot-org/librespot"]

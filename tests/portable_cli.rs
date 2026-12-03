@@ -5,14 +5,13 @@ fn cli_documents_the_platforms_soloist_executable() {
     let output = Command::new(env!("CARGO_BIN_EXE_pulso"))
         .arg("--help")
         .env_remove("PULSO_SOLOIST_BIN")
-        .env_remove("PULSO_SPOTIFY_ENGINE")
         .output()
         .unwrap();
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("scripts/install"));
     assert!(help.contains("pulso paths"));
-    assert_eq!(help.contains("soloist, librespot"), cfg!(librespot_engine));
+    assert!(!help.contains("librespot"));
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -24,7 +23,6 @@ fn local_playback_options_are_rejected_before_starting_the_terminal() {
         .arg(folder.path())
         .env("PULSO_DATA_DIR", folder.path().join("data"))
         .env("PULSO_CACHE_DIR", folder.path().join("cache"))
-        .env_remove("PULSO_SPOTIFY_ENGINE")
         .output()
         .unwrap();
     assert!(!output.status.success());

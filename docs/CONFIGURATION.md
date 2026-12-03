@@ -13,7 +13,6 @@ saved for you; the options below are for custom setups, scripts, and debugging.
 | Services | `Ctrl+L` | Connect or reconnect your Spotify account |
 | Services | `Shift+K` | Save or replace the Soloist API key |
 | Services | `e` | Restart Spotify audio |
-| Services | `Shift+A` | Authorize audio again (librespot engine only) |
 
 ![Settings view](images/settings.svg)
 
@@ -30,7 +29,6 @@ command line wins over the variable.
 | --- | --- | --- | --- |
 | `--client-id` | `PULSO_SPOTIFY_CLIENT_ID` | Saved after first sign-in | Client ID of your Spotify developer app (never the client secret) |
 | `--soloist-bin` | `PULSO_SOLOIST_BIN` | Installer copy, then `PATH` | Soloist executable to run |
-| `--spotify-engine` | `PULSO_SPOTIFY_ENGINE` | `soloist` | Audio engine. `librespot` exists only in Linux builds with `--features librespot` |
 | `--data-dir` | `PULSO_DATA_DIR` | Platform data folder | Spotify state, including credentials. Must be absolute |
 | `--cache-dir` | `PULSO_CACHE_DIR` | Platform cache folder | Audio cache (256 MiB limit). Must be absolute |
 | `--music-dir` | `PULSO_MUSIC_DIR` | Last folder you opened | Opens Local files at this folder (Linux) |
@@ -67,7 +65,6 @@ Inside the data folder:
 | `web-token.json` | Spotify sign-in tokens |
 | `update-check.json` | When Pulso last checked for a new version, and the result |
 | `credentials/`, `soloist.pid`, `ws.*` | Soloist's own state and its local control address |
-| `native/` | The librespot audio session (librespot engine only) |
 
 On Linux and macOS, files with credentials are created with owner-only
 permissions (`0600`, folders `0700`) and replaced atomically. Tokens never
@@ -88,29 +85,12 @@ are kept, so newer versions do not lose your settings:
 
 `theme` accepts `gruvbox` or `classic`.
 
-## Audio engines
+## Audio engine
 
-| Engine | Platforms | Notes |
-| --- | --- | --- |
-| Soloist (default) | Linux, Apple Silicon macOS, Windows x64 | Spotify's separate program. Needs Premium and a Soloist API key. Up to 24-bit / 44.1 kHz lossless when Spotify provides it |
-| librespot (optional) | Linux | Embedded in Pulso when built with `--features librespot`. Requests 320 kbps lossy streams. Uses its own browser authorization |
-
-### Building with librespot
-
-librespot is not part of the default build, and the installer does not include it.
-Its dependency tree currently carries RustSec advisories that have no compatible
-fix: `rsa` 0.9 (RUSTSEC-2023-0071), `rustls` 0.22 and `rustls-webpki` 0.102
-(certificate and key-exchange issues), and `quick-xml` 0.38 (denial of service).
-None of them are in the default build; CI checks that build with cargo-deny.
-
-If you accept that risk on Linux, build and select it with:
-
-```sh
-cargo install --path . --locked --features librespot
-pulso --spotify-engine librespot
-```
-
-`PULSO_SPOTIFY_ENGINE=librespot` works too. Builds without the feature reject the value.
+Spotify audio plays through [Spotify Soloist](https://developer.spotify.com/documentation/soloist),
+Spotify's separate program, on Linux, Apple Silicon macOS, and Windows x64. It
+needs Premium and a Soloist API key, and supports up to 24-bit / 44.1 kHz
+lossless playback when Spotify provides it.
 
 ## Network access
 
@@ -124,7 +104,7 @@ Pulso connects only to:
 | `api.github.com` | Once a day, the list of Pulso release tags. Turn off with `PULSO_NO_UPDATE_CHECK=1` |
 | `127.0.0.1` | The sign-in callback (port 8898) and the local Soloist control connection |
 
-Soloist (and librespot, when built in) connect to Spotify for playback. The installer also
+Soloist connects to Spotify for playback. The installer also
 downloads Rust, build tools, and Soloist, each after asking.
 
 ## Shell commands

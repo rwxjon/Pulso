@@ -27,14 +27,9 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-librespot-core = { version = "0.8.0", optional = true, git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-playback = { version = "0.8.0", optional = true, git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["pulseaudio-backend", "rustls-tls-native-roots"] }
-librespot-connect = { version = "0.8.0", optional = true, git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-metadata = { version = "0.8.0", optional = true, git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }
-log = "0.4"
 mpris-server = { version = "0.11", features = ["tokio"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -45,17 +40,6 @@ open = "5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
-
-[features]
-# Optional embedded Spotify engine for Linux (`--spotify-engine librespot`).
-# Off by default: its dependency tree carries RustSec advisories that have no
-# compatible fix yet. Soloist, the default engine, does not need it.
-librespot = [
-    "dep:librespot-core",
-    "dep:librespot-playback",
-    "dep:librespot-connect",
-    "dep:librespot-metadata",
-]
 
 [dev-dependencies]
 tempfile = "3"

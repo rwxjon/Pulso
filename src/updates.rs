@@ -42,12 +42,12 @@ pub enum Notice {
 }
 
 /// Runs both checks on a background thread and reports what it finds.
-pub fn spawn(config: Config, check_soloist: bool) -> Receiver<Notice> {
+pub fn spawn(config: Config) -> Receiver<Notice> {
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("pulso-update-check".into())
         .spawn(move || {
-            if check_soloist && let Some(build) = soloist_build(&config) {
+            if let Some(build) = soloist_build(&config) {
                 let _ = tx.send(Notice::Soloist(build));
             }
             if env::var_os(OPT_OUT_ENV).is_none()

@@ -17,7 +17,6 @@ use url::Url;
 use crate::config::private_json;
 
 pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/callback";
-const AUDIO_REDIRECT_URI: &str = "http://127.0.0.1:5588/login";
 const SCOPES: &str =
     "user-library-read playlist-read-private playlist-read-collaborative user-read-recently-played";
 
@@ -275,21 +274,6 @@ impl BrowserSignIn {
         Self::from_flow(AuthFlow::new(client_id)?)
     }
 
-    #[cfg(librespot_engine)]
-    pub fn start_audio() -> Result<Self> {
-        let client_id = librespot_core::SessionConfig::default().client_id;
-        Self::from_flow(AuthFlow::with_redirect(
-            &client_id,
-            AUDIO_REDIRECT_URI,
-            "streaming",
-        )?)
-    }
-
-    #[cfg(not(librespot_engine))]
-    pub fn start_audio() -> Result<Self> {
-        anyhow::bail!("This build uses Soloist for Spotify audio. Open Services to connect.")
-    }
-
     fn from_flow(flow: AuthFlow) -> Result<Self> {
         let listener = callback::CallbackListener::bind(flow.redirect, &flow.state)?;
         Ok(Self { flow, listener })
@@ -336,10 +320,6 @@ impl AuthFlow {
             redirect,
             url: url.into(),
         })
-    }
-
-    pub fn is_audio(&self) -> bool {
-        self.redirect == AUDIO_REDIRECT_URI
     }
 
     fn code(&self, callback: &str) -> Result<String> {
@@ -423,7 +403,6 @@ impl Catalog {
     }
 
     pub fn complete_auth(&mut self, flow: AuthFlow, callback: &str) -> Result<()> {
-        ensure!(!flow.is_audio(), "Expected a Spotify catalog authorization");
         let value = self.exchange_code(&flow, callback)?;
         let token = parse_token(&value, &flow.client_id, None)?;
         private_json(
@@ -436,16 +415,6 @@ impl Catalog {
         self.client_id = flow.client_id;
         self.token = Some(token);
         Ok(())
-    }
-
-    pub fn complete_audio_auth(&self, flow: AuthFlow, callback: &str) -> Result<String> {
-        ensure!(flow.is_audio(), "Expected a Spotify audio authorization");
-        let value = self.exchange_code(&flow, callback)?;
-        value["access_token"]
-            .as_str()
-            .filter(|token| !token.is_empty())
-            .map(str::to_owned)
-            .context("Spotify did not return an audio access token")
     }
 
     fn exchange_code(&self, flow: &AuthFlow, callback: &str) -> Result<Value> {
@@ -726,22 +695,6 @@ mod tests {
             url.query_pairs()
                 .any(|(k, v)| k == "code_challenge" && v == challenge)
         );
-    }
-
-    #[test]
-    fn audio_and_catalog_authorization_use_separate_redirects() {
-        let client_id = "0123456789abcdef0123456789abcdef";
-        let flow = AuthFlow::with_redirect(client_id, AUDIO_REDIRECT_URI, "streaming").unwrap();
-        let query = format!("?code=sample&state={}", flow.state);
-        assert!(flow.code(&format!("{REDIRECT_URI}{query}")).is_err());
-        assert_eq!(
-            flow.code(&format!("{AUDIO_REDIRECT_URI}{query}")).unwrap(),
-            "sample"
-        );
-        let path = tempfile::tempdir().unwrap();
-        let mut catalog = Catalog::new(path.path().into(), Some(client_id.into()));
-        assert!(catalog.complete_auth(flow, "").is_err());
-        assert!(!path.path().join("web-token.json").exists());
     }
 
     #[test]

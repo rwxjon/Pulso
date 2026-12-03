@@ -72,22 +72,11 @@ Soloist supports up to 24-bit / 44.1 kHz lossless playback with Premium. Choose
 the streaming quality for the device in Spotify's settings. Pulso does not
 display the delivered stream format.
 
-## Optional librespot engine on Linux
-
-librespot is only in builds made with `--features librespot`; see
-[Building with librespot](CONFIGURATION.md#building-with-librespot) for the
-security trade-off. Launch with `pulso --spotify-engine librespot` to use it.
-Select a track and approve playback in the browser. The playback callback
-uses `http://127.0.0.1:5588/login`. This engine requests the 320 kbps lossy
-Spotify format. Selecting a track inside an album or playlist plays the
-collection from that track.
-
 ## Local files and troubleshooting
 
 State defaults to `~/.local/share/pulso/spotify`. The catalog Client ID and
 tokens use `web-client.json` and `web-token.json`. Soloist's private state
-uses the Spotify data directory. Librespot keeps its audio session in the
-`native` subdirectory. The default cache root is `~/.cache/pulso/spotify`.
+uses the Spotify data directory. The default cache root is `~/.cache/pulso/spotify`.
 
 | Symptom | Action |
 | --- | --- |
@@ -96,18 +85,13 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Pulso does not appear in the mobile app | Keep Pulso open, check both devices are on the same network, and allow local-network access for Spotify on iOS. |
 | Soloist needs a key | Open Services and press Shift+K. |
 | Spotify refused pairing (`session_access_denied`) | Try a current [Soloist API key](https://developer.spotify.com/dashboard/soloist) from your Premium account. The maintainer recovered by generating a new key after creating the Web API app. Save it with Shift+K in Services, then pair again. |
-| Librespot requires authorization | Press Enter on a track and approve audio. Use Services → Shift+A to authorize it again. |
-| Audio connection failed | Open Services and press e to retry. With Soloist this restarts the running engine and reuses its saved session. |
-| Spotify refused the audio key (0 1) | Check [librespot's account compatibility notice](https://github.com/librespot-org/librespot#readme). A local FLAC in view (7) can help verify the audio output. |
-| Spotify did not return the audio key in time | Check the network connection and retry the track. |
-| Spotify did not offer a supported audio format | Try another Spotify track. |
+| Audio connection failed | Open Services and press e to retry. This restarts Soloist and reuses its saved session. |
 | Playback starts silently | Check the default sound output. On Linux, also check the PulseAudio or PipeWire-Pulse session. |
-| Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for librespot audio. |
+| Port in use | Retry after freeing port 8898, which catalog sign-in uses. |
 | Playlist 403 | Since February 2026, Spotify only lets apps list the tracks of playlists you own or collaborate on. Go back, press **m** on the playlist, and choose **Play from the start** to play it anyway. |
 
 ## Official references
 
-- [librespot](https://github.com/librespot-org/librespot)
 - [Soloist authentication](https://developer.spotify.com/documentation/soloist/concepts/authentication)
 - [Spotify Connect troubleshooting](https://support.spotify.com/es/article/spotify-connect/)
 - [Web API PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)

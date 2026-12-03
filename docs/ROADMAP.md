@@ -26,7 +26,7 @@ track implementation separately from real-account validation; they are not dates
 - [x] Browse liked songs, playlists, collections, recent plays, and paginated results.
 - [x] Live queue, play/pause, skip, seek, volume, shuffle, repeat, and enqueue controls.
 - [x] Own the native audio session within the application's lifetime.
-- [x] Catalog sign-in using PKCE, Soloist pairing, and optional librespot PKCE.
+- [x] Catalog sign-in using PKCE and Soloist pairing.
 - [x] Launch and close Soloist from the TUI and reuse its saved session.
 - [x] Separate render, catalog, and audio work; reject stale catalog responses.
 - [x] Private token storage, token refresh, origin validation, and rate-limit handling.
@@ -35,9 +35,9 @@ track implementation separately from real-account validation; they are not dates
 - [ ] Verify liked songs, playlist contents, and pagination.
 - [x] Pair Soloist and verify audible playback from the TUI with the maintainer's Premium account.
 
-Spotify refused the audio key (`0 1`) in the previous librespot playback test.
-This matches [librespot's account compatibility issue](https://github.com/librespot-org/librespot/issues/1649)
-and prevents verifying librespot with that account.
+The embedded librespot engine was removed in December 2026. Its dependency
+tree carried RustSec advisories without compatible fixes, and the maintainer's
+account could not verify playback with it (audio key refused, `0 1`).
 
 **Exit:** one terminal is enough for normal browsing and playback after initial
 Spotify catalog and audio authorization.
@@ -47,7 +47,7 @@ Spotify catalog and audio authorization.
 - [ ] Verify network loss, token revocation, audio session expiry, and reconnect behavior.
 - [ ] Verify session restoration after clean quit and restart with real playback.
 - [ ] Check every control against actual playback, including queued/context transitions.
-- [x] Start an album or playlist from the TUI. Librespot also supports starting at the selected track.
+- [x] Start an album or playlist from the TUI.
 - [x] Clickable playback controls and seeking from the progress bar.
 - [x] Use the engine's queue to insert tracks ahead of the remaining collection.
 - [x] Keep audio errors visible with retry or reauthorization instructions.

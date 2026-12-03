@@ -124,18 +124,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             SERVICES_NAV => &[
                 ("Ctrl+L", "account"),
                 ("e", "restart audio"),
-                (
-                    if app.spotify_engine == SpotifyEngine::Soloist {
-                        "Shift+K"
-                    } else {
-                        "Shift+A"
-                    },
-                    if app.spotify_engine == SpotifyEngine::Soloist {
-                        "API key"
-                    } else {
-                        "authorize audio"
-                    },
-                ),
+                ("Shift+K", "API key"),
                 ("?", "help"),
                 ("q", "quit"),
             ],
@@ -711,8 +700,6 @@ fn audio_status(app: &App) -> (&'static str, ratatui::style::Color) {
         ("● Ready to play", palette.accent)
     } else if !app.signed_in {
         ("○ Connect the account first", palette.muted)
-    } else if app.spotify_engine == SpotifyEngine::Librespot && !app.streaming_authorized {
-        ("○ Not authorized", palette.muted)
     } else if app.playback.connected {
         ("◌ Waiting for pairing", palette.secondary)
     } else {
@@ -722,7 +709,6 @@ fn audio_status(app: &App) -> (&'static str, ratatui::style::Color) {
 
 fn draw_services(frame: &mut Frame, app: &App, area: Rect) {
     let palette = app.theme.palette();
-    let soloist = app.spotify_engine == SpotifyEngine::Soloist;
     let (account, account_color) = if app.signed_in {
         ("● Connected", palette.accent)
     } else {
@@ -741,30 +727,17 @@ fn draw_services(frame: &mut Frame, app: &App, area: Rect) {
         entry(
             palette,
             "e",
-            if soloist {
-                "Audio · Soloist"
-            } else {
-                "Audio · librespot"
-            },
+            "Audio · Soloist",
             Span::raw(audio).fg(audio_color),
         ),
-        if soloist {
-            entry(
-                palette,
-                "Shift+K",
-                "Soloist API key",
-                Span::raw("Save or replace").fg(palette.muted),
-            )
-        } else {
-            entry(
-                palette,
-                "Shift+A",
-                "Audio sign-in",
-                Span::raw("Authorize again").fg(palette.muted),
-            )
-        },
+        entry(
+            palette,
+            "Shift+K",
+            "Soloist API key",
+            Span::raw("Save or replace").fg(palette.muted),
+        ),
     ];
-    if soloist && let Some(build) = &app.soloist_build {
+    if let Some(build) = &app.soloist_build {
         let (expiry, color) = match build.days_left {
             days if days <= 0 => ("expired".to_owned(), palette.error),
             1 => ("expires tomorrow".to_owned(), palette.secondary),
@@ -846,27 +819,15 @@ fn audio_hint(app: &App) -> Option<(&'static str, &'static str)> {
             "Sign in to play",
             "Press Ctrl+L to connect your Spotify account.",
         ))
-    } else if app.spotify_engine == SpotifyEngine::Soloist {
-        if app.playback.connected {
-            Some((
-                "Pair Pulso with Spotify",
-                "Use the Spotify mobile app on the same Wi-Fi. Under Connect, choose Pulso.",
-            ))
-        } else {
-            Some((
-                "Waiting for audio",
-                "In Services, press e to retry or Shift+K to set up the key.",
-            ))
-        }
-    } else if !app.streaming_authorized {
+    } else if app.playback.connected {
         Some((
-            "Authorize Spotify audio",
-            "Press Enter on a track, or press e in Services.",
+            "Pair Pulso with Spotify",
+            "Use the Spotify mobile app on the same Wi-Fi. Under Connect, choose Pulso.",
         ))
     } else {
         Some((
-            "Waiting for native audio",
-            "To retry the connection, press e in Services.",
+            "Waiting for audio",
+            "In Services, press e to retry or Shift+K to set up the key.",
         ))
     }
 }
@@ -1244,17 +1205,6 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal) {
         Modal::Exchanging => (
             " CONNECTING SPOTIFY ",
             vec!["Spotify's response arrived. Finishing sign-in…"],
-            None,
-            false,
-        ),
-        Modal::AudioSignIn => (
-            " CONNECT SPOTIFY AUDIO ",
-            vec![
-                "Authorize streaming once in your browser.",
-                "Return to Pulso to play music from this terminal.",
-                "",
-                "Enter  Open Spotify     Esc  Cancel",
-            ],
             None,
             false,
         ),
