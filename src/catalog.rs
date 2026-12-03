@@ -74,11 +74,10 @@ impl MediaItem {
         if value.is_null() {
             return None;
         }
-        if let Some(inner) = value
-            .get("item")
-            .filter(|item| !item.is_null())
-            .or_else(|| value.get("track"))
-        {
+        // Playlist entries wrap the media in `item` (or the older `track`). Only an object
+        // is a wrapper: track objects themselves carry `"track": true` and `"episode": false`.
+        let wrapped = |key| value.get(key).filter(|inner: &&Value| inner.is_object());
+        if let Some(inner) = wrapped("item").or_else(|| wrapped("track")) {
             return Self::from_api(inner);
         }
         let uri = value.get("uri")?.as_str()?.to_owned();
@@ -497,7 +496,7 @@ impl Catalog {
             if status == 403 {
                 if url.path().starts_with("/v1/playlists/") {
                     bail!(
-                        "Spotify refused this playlist (HTTP 403). If you own it, reconnect with Ctrl+L using the owner's Spotify account."
+                        "Spotify only lets apps list the tracks of playlists you own or collaborate on. Go back with Backspace and press m on the playlist to play it from the start."
                     );
                 }
                 bail!(
@@ -792,6 +791,42 @@ mod tests {
                 .is_empty()
         );
         assert!(parse_page(&serde_json::json!({"items": {"total": 12}})).is_err());
+    }
+
+    #[test]
+    fn playlist_tracks_that_flag_themselves_as_tracks_are_kept() {
+        // Shape returned by GET /playlists/{id}/items since February 2026.
+        let value = serde_json::json!({
+            "items": [{
+                "added_at": "2026-01-01T00:00:00Z",
+                "is_local": false,
+                "item": {
+                    "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+                    "name": "Current shape",
+                    "type": "track",
+                    "track": true,
+                    "episode": false,
+                    "is_playable": true,
+                    "duration_ms": 1000,
+                    "artists": [{"name": "Artist"}],
+                    "album": {"name": "Album"}
+                }
+            }, {
+                "track": {
+                    "uri": "spotify:episode:4uLU6hMCjMI75M1A2tKUQC",
+                    "name": "Legacy episode",
+                    "type": "episode",
+                    "track": false,
+                    "episode": true
+                }
+            }],
+            "next": null
+        });
+        let page = parse_page(&value).unwrap();
+        let titles: Vec<_> = page.items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Current shape", "Legacy episode"]);
+        assert_eq!(page.items[0].artist, "Artist");
+        assert_eq!(page.items[0].kind, "track");
     }
 
     #[test]

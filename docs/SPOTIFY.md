@@ -103,7 +103,7 @@ uses the Spotify data directory. Librespot keeps its audio session in the
 | Spotify did not offer a supported audio format | Try another Spotify track. |
 | Playback starts silently | Check the default sound output. On Linux, also check the PulseAudio or PipeWire-Pulse session. |
 | Port in use | Retry after freeing 8898 for catalog sign-in or 5588 for librespot audio. |
-| Playlist 403 | Spotify limits contents to playlists you own or collaborate on. If the playlist is yours, reconnect the catalog with Ctrl+L using the account that owns it. |
+| Playlist 403 | Since February 2026, Spotify only lets apps list the tracks of playlists you own or collaborate on. Go back, press **m** on the playlist, and choose **Play from the start** to play it anyway. |
 
 ## Official references
 

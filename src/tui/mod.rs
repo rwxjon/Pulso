@@ -249,8 +249,9 @@ enum Modal {
     Actions(Box<ItemMenu>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ItemAction {
+    PlayCollection,
     Album,
     Artist,
     CopyLink,
@@ -260,6 +261,7 @@ enum ItemAction {
 impl ItemAction {
     fn label(self) -> &'static str {
         match self {
+            Self::PlayCollection => "Play from the start",
             Self::Album => "Open album",
             Self::Artist => "Browse artist albums",
             Self::CopyLink => "Copy Spotify link",
@@ -934,6 +936,11 @@ impl App {
         };
         let Some(item) = item else { return };
         let mut actions = Vec::new();
+        // Playing a whole album or playlist needs only its URI, so it also works for
+        // playlists whose track list Spotify does not share with apps.
+        if matches!(item.kind.as_str(), "album" | "playlist") && item.share_url().is_some() {
+            actions.push(ItemAction::PlayCollection);
+        }
         if self.signed_in {
             if item.album_link.is_some() {
                 actions.push(ItemAction::Album);
@@ -987,6 +994,10 @@ impl App {
                 }
             }
             ItemAction::Enqueue => self.enqueue(&menu.item),
+            ItemAction::PlayCollection => self.play(PlaySelection {
+                item: menu.item.clone(),
+                collection: None,
+            }),
         }
     }
 
@@ -2440,6 +2451,25 @@ mod tests {
             days_left: -1,
         }));
         assert!(app.error && app.message.contains("has expired"));
+    }
+
+    #[test]
+    fn albums_and_playlists_can_be_played_from_the_actions_menu() {
+        let mut app = test_app();
+        app.signed_in = true;
+        app.nav = 2;
+        app.content.items = vec![MediaItem {
+            uri: "spotify:playlist:4uLU6hMCjMI75M1A2tKUQC".into(),
+            title: "Not mine".into(),
+            kind: "playlist".into(),
+            ..MediaItem::default()
+        }];
+        app.open_actions(false);
+        let Some(Modal::Actions(menu)) = &app.modal else {
+            panic!("actions menu");
+        };
+        assert_eq!(menu.actions.first(), Some(&ItemAction::PlayCollection));
+        assert_eq!(ItemAction::PlayCollection.label(), "Play from the start");
     }
 
     #[test]

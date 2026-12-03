@@ -114,7 +114,9 @@ Search uses Spotify's current limit of 10 items per page/type. Library pages use
 up to 50. Playlist contents can be denied for playlists the account does not own
 or collaborate on; show this as an API limitation, not an empty success.
 Playlist entries use Spotify's current `item` field, with the older `track`
-field accepted when present. The terminal shows a failed page with its error and
+field accepted when present. Only an object counts as that wrapper: track
+objects themselves carry `"track": true` and `"episode": false`. Albums and
+playlists can be played by URI from the item actions without listing them. The terminal shows a failed page with its error and
 a retry shortcut. Successful empty results have their own message.
 
 ## Terminal behavior
